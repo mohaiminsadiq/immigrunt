@@ -276,3 +276,48 @@ def test_api_analyze():
     body = {"profile": sample_profile().model_dump(mode="json"), "answers": sample_answers().model_dump(mode="json")}
     r = TestClient(main.app).post("/api/forms/n-400/analyze", json=body)
     assert r.status_code == 200 and r.json()["metrics"]["days_required"] == 548
+
+
+LONG_TRIP = ("2025-01-10", "2025-11-20")  # 313 days abroad
+
+
+def _trip_flags(trip, answers=None, lpr=None):
+    p = empty_profile()
+    set_trips(p, trip)
+    p.date_became_permanent_resident = lpr
+    return analyze(p, answers or N400Answers(), today=TODAY)
+
+
+def test_long_trip_is_flagged_before_basis_and_resident_date_are_set():
+    for answers, lpr in ((None, None), (GENERAL, None), (None, "2015-01-01")):
+        r = _trip_flags(LONG_TRIP, answers, lpr)
+        assert has(r, "risk", "313 days abroad is presumed to break continuous residence (provisional)")
+
+
+def test_provisional_flag_names_what_is_missing():
+    detail = lambda r: next(f["detail"] for f in r["findings"] if "provisional" in f["title"])
+    assert "basis of eligibility and resident date" in detail(_trip_flags(LONG_TRIP))
+    assert "provisional: the resident date" in detail(_trip_flags(LONG_TRIP, GENERAL))
+    assert "provisional: the basis of eligibility" in detail(_trip_flags(LONG_TRIP, lpr="2015-01-01"))
+
+
+def test_provisional_flag_gives_way_to_the_exact_result():
+    r = _trip_flags(LONG_TRIP, GENERAL, "2015-01-01")
+    assert has(r, "critical", "313 days abroad is presumed to break")
+    assert not any("provisional" in t for t in titles(r))
+
+
+def test_year_long_trip_gets_the_stronger_provisional_flag():
+    assert has(_trip_flags(("2024-06-01", "2025-08-01")), "risk", "days abroad breaks continuous residence (provisional)")
+
+
+def test_provisional_flag_stays_quiet_when_it_cannot_apply():
+    quiet = lambda r: not any("provisional" in t for t in titles(r))
+    assert quiet(_trip_flags(("2025-01-10", "2025-06-30")))  # 170 days: not over the limit
+    assert quiet(_trip_flags(("2019-01-10", "2019-11-20")))  # older than any statutory period
+    assert quiet(_trip_flags(LONG_TRIP, lpr="2026-01-01"))  # before becoming a resident
+    assert quiet(_trip_flags(LONG_TRIP, N400Answers(eligibility=Eligibility.MILITARY_ONE_YEAR)))  # no day-count rule
+    spouse = N400Answers(eligibility=Eligibility.SPOUSE_OF_CITIZEN)
+    old = ("2022-01-10", "2022-11-20")  # about 4 years ago
+    assert quiet(_trip_flags(old, spouse))  # outside the 3-year period
+    assert not quiet(_trip_flags(old))  # with no basis, the 5-year assumption still warns

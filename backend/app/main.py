@@ -27,6 +27,7 @@ FORMS_DIR = ROOT / "forms"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 MAX_FILES = 20
 MAX_FILE_BYTES = 30 * 1024 * 1024
+DEMO_MODE = False  # set by tests.demo_server, whose extractions are canned sample data
 
 app = FastAPI(title="Immigrunt")
 
@@ -44,6 +45,11 @@ class ConsolidateRequest(BaseModel):
 class N400Request(BaseModel):
     profile: Profile
     answers: n400.N400Answers
+
+
+@app.get("/api/status")
+def get_status():
+    return {"demo": DEMO_MODE}
 
 
 @app.get("/api/forms")

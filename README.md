@@ -76,7 +76,7 @@ cd frontend && npm install && npm run dev
 npm run build
 ```
 
-Demo without Ollama (model stubbed with canned extractions):
+Demo without Ollama (for UI work only: uploads are ignored and every field is canned sample data, with a banner saying so):
 
 ```bash
 cd backend && .venv/Scripts/python -m tests.demo_server

@@ -106,6 +106,10 @@ async function check(res: Response): Promise<Response> {
   return res;
 }
 
+export async function getStatus(): Promise<{ demo: boolean }> {
+  return (await check(await fetch("/api/status"))).json();
+}
+
 export async function getEmpty(): Promise<{ profile: Profile; answers: Answers }> {
   return (await check(await fetch("/api/profile/empty"))).json();
 }

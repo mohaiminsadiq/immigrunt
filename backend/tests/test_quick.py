@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -118,3 +119,27 @@ def test_api_extract_document(monkeypatch):
     monkeypatch.setattr(extract, "extract_all", fake_extract_all)
     r = TestClient(main.app).post("/api/extract/document", files={"file": ("p.jpg", b"x", "image/jpeg")}).json()
     assert r["document"]["ok"] and r["extraction"]["profile"]["passport_number"] == "G12345678"
+
+
+def _on_letter_page(name: str) -> bytes:
+    """A sample ID placed in the top corner of a white letter-size scan."""
+    card = pymupdf.Pixmap((OUT / name).read_bytes())
+    doc = pymupdf.open()
+    page = doc.new_page(width=card.width * 1.5, height=card.width * 1.5 * 11 / 8.5)
+    page.insert_image(pymupdf.Rect(40, 40, 40 + card.width, 40 + card.height), pixmap=card)
+    return page.get_pixmap().tobytes("png")
+
+
+@pytest.mark.parametrize("name,doc_type", [
+    ("passport.png", DocumentType.PASSPORT), ("green_card_back.png", DocumentType.GREEN_CARD)])
+def test_quick_extract_finds_mrz_on_a_card_placed_on_a_full_page_scan(name, doc_type):
+    r = quick.quick_extract(Upload(name, "image/png", _on_letter_page(name)))
+    assert r is not None and r.document_type == doc_type
+
+
+def test_quick_extract_runs_in_parallel():
+    names = ["drivers_license_back.png", "passport.png", "green_card_back.png"] * 2
+    with ThreadPoolExecutor(3) as pool:
+        results = list(pool.map(lambda n: quick.quick_extract(Upload(n, "image/png", (OUT / n).read_bytes())), names))
+    assert [r.document_type for r in results] == [
+        DocumentType.DRIVERS_LICENSE, DocumentType.PASSPORT, DocumentType.GREEN_CARD] * 2

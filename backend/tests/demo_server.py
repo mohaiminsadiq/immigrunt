@@ -3,7 +3,7 @@
     .venv/Scripts/python -m tests.demo_server
 
 Every upload gets a canned extraction chosen by position (green card, driver's
-license, résumé...), including a deliberate date-of-birth conflict.
+license, résumé...) that ignores the file's contents, including a deliberate date-of-birth conflict.
 """
 
 import uvicorn
@@ -46,6 +46,7 @@ async def fake_extract_all(uploads, applicant_hint=None):
 
 
 extract.extract_all = fake_extract_all
+main.DEMO_MODE = True  # the UI shows a banner: nothing here comes from the uploaded documents
 
 if __name__ == "__main__":
     uvicorn.run(main.app, host="127.0.0.1", port=8000)

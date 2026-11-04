@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, analyzeN400, consolidate, extractDocument, fillN400, getEmpty, quickExtract, validateN400,
+  ApiError, analyzeN400, consolidate, extractDocument, fillN400, getEmpty, getStatus, quickExtract, validateN400,
   type AnalysisResult, type Answers, type Conflict, type DocumentResult, type Issue, type Json, type NamedExtraction, type Profile,
   type Source,
 } from "./api";
@@ -27,6 +27,7 @@ interface Job {
   error?: string;
 }
 
+const PARALLEL_SCANS = 3;
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.tif,.tiff,.docx,.txt";
 const EMPTY: Extracted = { documents: [], provenance: {}, conflicts: [] };
 
@@ -40,6 +41,11 @@ export default function App() {
   const [extracted, setExtracted] = useState<Extracted>(EMPTY);
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [demo, setDemo] = useState(false);
+
+  useEffect(() => {
+    getStatus().then((s) => setDemo(s.demo)).catch(() => {});
+  }, []);
 
   // The background worker outlives renders, so it works from refs.
   const jobsRef = useRef<Job[]>([]);
@@ -51,6 +57,7 @@ export default function App() {
   const busyRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const nextId = useRef(1);
+  const mergeChain = useRef<Promise<void>>(Promise.resolve());
   profileRef.current = profile;
   hintRef.current = hint;
 
@@ -60,7 +67,12 @@ export default function App() {
   }
 
   /** Re-merge every extraction so far and fold it into the form without overwriting the user's edits. */
-  async function remerge() {
+  function remerge() {
+    // One at a time: parallel scans finish together, and an older merge must not overwrite a newer one.
+    return (mergeChain.current = mergeChain.current.then(mergeNow, mergeNow));
+  }
+
+  async function mergeNow() {
     const all = [...quickRef.current, ...modelRef.current]; // instant results first: they win ties
     const merged = await consolidate(all, hintRef.current);
     const current = profileRef.current ?? merged.profile;
@@ -96,21 +108,28 @@ export default function App() {
     setFiles([]);
     setStep("review");
 
-    for (const job of added) {
-      try {
-        const res = await quickExtract(job.file);
-        if (res.extraction && res.document) {
-          const label = `${job.file.name} (${res.extraction.document_type.startsWith("drivers") ? "barcode" : "MRZ"})`;
-          quickRef.current.push({ filename: label, extraction: res.extraction });
-          updateJob(job.id, { quick: { ...res.document, filename: label } });
-          await remerge();
-        }
-      } catch {
-        /* the model pass reports unreadable files */
-      }
-      updateJob(job.id, { status: "queued" });
-    }
+    const waiting = [...added];
+    const scanNext = async () => {
+      for (let job = waiting.shift(); job; job = waiting.shift()) await scan(job);
+    };
+    await Promise.all(Array.from({ length: PARALLEL_SCANS }, scanNext));
     void pump();
+  }
+
+  /** The instant barcode / MRZ pass for one file. */
+  async function scan(job: Job) {
+    try {
+      const res = await quickExtract(job.file);
+      if (res.extraction && res.document) {
+        const label = `${job.file.name} (${res.extraction.document_type.startsWith("drivers") ? "barcode" : "MRZ"})`;
+        quickRef.current.push({ filename: label, extraction: res.extraction });
+        updateJob(job.id, { quick: { ...res.document, filename: label } });
+        await remerge();
+      }
+    } catch {
+      /* the model pass reports unreadable files */
+    }
+    updateJob(job.id, { status: "queued" });
   }
 
   /** Read queued documents with the local model, one at a time. Documents with an instant result go last. */
@@ -191,6 +210,11 @@ export default function App() {
 
   return (
     <div className="app">
+      {demo && (
+        <div className="demo-banner" role="alert">
+          Demo server: uploaded documents are not being read by the model. Fields contain canned sample data. Do not file this.
+        </div>
+      )}
       <header className="topbar">
         <div className="brand">
           <span className="logo" aria-hidden>⚖</span>

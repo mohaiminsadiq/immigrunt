@@ -226,6 +226,25 @@ def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -
                 f"The applicant can't be naturalized until {_mdy(_add_years(lpr, years))}, and every other requirement "
                 "must already be met on the filing date.", None, _INSTR)
 
+    # --- long trips while the basis or resident date is unknown -------------------------
+    # The exact window can't be worked out yet, so warn now and let the rules below take over.
+    # Without a basis, assume the 5-year rule: it can over-warn, but can't miss a trip in the period.
+    # A basis with no day-count rule (D to G) stays silent, as it does once everything is filled in.
+    if not (years and lpr) and (basis is None or years):
+        start = _add_years(filing, -(years or 5))
+        if lpr:
+            start = max(start, lpr)
+        missing = " and ".join(name for name, value in (("basis of eligibility", basis), ("resident date", lpr)) if not value)
+        for ab in absences:
+            within = _overlap(ab.first_day_abroad, ab.last_day_abroad, start, filing - timedelta(days=1))
+            if within > PRESUMPTION_DAYS:
+                effect = ("breaks" if within >= BREAK_DAYS else "is presumed to break") + " continuous residence"
+                add("risk", "Continuous residence", f"trips_outside_us.{ab.index}",
+                    f"Trip {ab.index + 1}: {within} days abroad {effect} (provisional)",
+                    f"An absence of more than 180 days is presumed to break continuous residence, and one of a year "
+                    f"or more breaks it. This is provisional: the {missing} still needs to be entered, and the result may "
+                    "change after that.", f"Enter the {missing} to get the exact result.", CONTINUOUS)
+
     # --- continuous residence ----------------------------------------------------------
     if years and lpr:
         period_start = _add_years(filing, -years)

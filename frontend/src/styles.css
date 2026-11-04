@@ -211,3 +211,5 @@ input:focus, select:focus, button:focus-visible, .dropzone:focus-visible {
 .finding-title .muted { font-weight: 400; }
 .also-read { font-size: 0.75rem; color: var(--muted); }
 .also-read .link { display: inline; padding: 0 0.3rem 0 0; }
+
+.demo-banner { padding: 10px 16px; background: var(--warning-soft); color: var(--warning); border-bottom: 2px solid var(--warning); font-weight: 600; text-align: center; }

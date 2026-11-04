@@ -17,6 +17,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from datetime import date
 
 import numpy as np
@@ -29,36 +30,39 @@ from .ingest import MIN_TEXT_CHARS, Upload, _sniff_type
 from .schema import Address, DocumentExtraction, DocumentType, EyeColor, HairColor, Name, Sex
 
 OCR_MAX_EDGE = 2000  # px; MRZ text stays legible and Tesseract stays around a second
+MRZ_REGION = 0.5  # an MRZ is printed along the bottom of the document, so only that part is read
 OCR_MAX_PAGES = 2
 PDF_SCAN_DPI = 200
 MRZ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<"
+_PYMUPDF = threading.Lock()  # PyMuPDF is not thread-safe, and the UI scans files in parallel
 
 
 # --- page images --------------------------------------------------------------
 
-def _pixmaps(upload: Upload) -> tuple[list[pymupdf.Pixmap], str]:
-    """Images worth scanning, plus any text layer (which may itself contain an MRZ)."""
+def _gray(pix: pymupdf.Pixmap) -> np.ndarray:
+    if pix.alpha:
+        pix = pymupdf.Pixmap(pix, 0)
+    if pix.colorspace and pix.colorspace.n != 1:
+        pix = pymupdf.Pixmap(pymupdf.csGRAY, pix)
+    return np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.stride)[:, :pix.width]
+
+
+def _pages(upload: Upload) -> tuple[list[np.ndarray], str]:
+    """Grayscale images worth scanning, plus any text layer (which may itself contain an MRZ)."""
     kind = _sniff_type(upload)
-    if kind == "application/pdf":
+    if kind in ("docx", "text/plain"):
+        return [], ""
+    with _PYMUPDF:
+        if kind != "application/pdf":
+            return [_gray(pymupdf.Pixmap(upload.data))], ""
         doc = pymupdf.open(stream=upload.data, filetype="pdf")
-        pixmaps, texts = [], []
+        pages, texts = [], []
         for page in doc:
             text = page.get_text()
             texts.append(text)
-            if len(text.strip()) < MIN_TEXT_CHARS and len(pixmaps) < OCR_MAX_PAGES:
-                pixmaps.append(page.get_pixmap(dpi=PDF_SCAN_DPI))
-        return pixmaps, "\n".join(texts)
-    if kind in ("docx", "text/plain"):
-        return [], ""
-    return [pymupdf.Pixmap(upload.data)], ""
-
-
-def _normalize(pix: pymupdf.Pixmap) -> pymupdf.Pixmap:
-    if pix.alpha:
-        pix = pymupdf.Pixmap(pix, 0)
-    if pix.colorspace and pix.colorspace.n != 3:
-        pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
-    return pix
+            if len(text.strip()) < MIN_TEXT_CHARS and len(pages) < OCR_MAX_PAGES:
+                pages.append(_gray(page.get_pixmap(dpi=PDF_SCAN_DPI)))
+        return pages, "\n".join(texts)
 
 
 # --- driver's license barcode (AAMVA) ------------------------------------------
@@ -70,10 +74,8 @@ HAIR = {"BAL": HairColor.BALD, "BLK": HairColor.BLACK, "BLN": HairColor.BLOND, "
 UNIT = re.compile(r"\s+(APT|STE|FLR|UNIT|#)\.?\s*([\w-]+)$", re.I)
 
 
-def _barcode_text(pixmaps: list[pymupdf.Pixmap]) -> str | None:
-    for pix in pixmaps:
-        pix = _normalize(pix)
-        img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, 3)
+def _barcode_text(pages: list[np.ndarray]) -> str | None:
+    for img in pages:
         for code in zxingcpp.read_barcodes(img, formats=zxingcpp.BarcodeFormat.PDF417):
             text = bytes(code.bytes).decode("latin-1")  # .text renders control characters as "<LF>"
             if "ANSI" in text or "AAMVA" in text:
@@ -166,13 +168,27 @@ def tesseract_path() -> str | None:
     return next((c for c in candidates if c and os.path.exists(c)), None)
 
 
-def _ocr_lines(pix: pymupdf.Pixmap, exe: str) -> list[str]:
-    pix = _normalize(pix)
-    while max(pix.width, pix.height) > OCR_MAX_EDGE:
-        pix.shrink(1)
+def _mrz_region(img: np.ndarray) -> np.ndarray:
+    """The bottom of the document: trim the scanner or table background first, so a card on a
+    letter-size scan is found, then crop before shrinking, so the small MRZ text stays legible."""
+    content = np.abs(img.astype(np.int16) - int(np.median(img[::8, ::8]))) > 40
+    rows, cols = np.flatnonzero(content.mean(1) > 0.002), np.flatnonzero(content.mean(0) > 0.002)
+    if rows.size and cols.size:
+        img = img[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+    img = img[int(img.shape[0] * (1 - MRZ_REGION)):]
+    if max(img.shape) > OCR_MAX_EDGE:
+        step = max(img.shape) // OCR_MAX_EDGE + 1
+        h, w = img.shape[0] // step, img.shape[1] // step
+        img = img[:h * step, :w * step].reshape(h, step, w, step).mean((1, 3)).astype(np.uint8)
+    return img
+
+
+def _ocr_lines(img: np.ndarray, exe: str) -> list[str]:
+    img = _mrz_region(img)
     result = subprocess.run(
         [exe, "stdin", "stdout", "--psm", "11", "-c", f"tessedit_char_whitelist={MRZ_CHARS}"],
-        input=pix.tobytes("png"), capture_output=True, timeout=60,
+        input=f"P5\n{img.shape[1]} {img.shape[0]}\n255\n".encode() + img.tobytes(),
+        capture_output=True, timeout=60,
     )
     return result.stdout.decode("ascii", errors="ignore").splitlines()
 
@@ -315,16 +331,16 @@ def _country(code: str) -> str | None:
 
 def quick_extract(upload: Upload) -> DocumentExtraction | None:
     """Exact data from a license barcode or an MRZ, or None if the document has neither."""
-    pixmaps, text = _pixmaps(upload)
+    pages, text = _pages(upload)
     if text and (mrz := find_mrz(text.splitlines())):
         return parse_mrz(mrz)
-    if not pixmaps:
+    if not pages:
         return None
-    if (barcode := _barcode_text(pixmaps)) and (result := parse_aamva(barcode)):
+    if (barcode := _barcode_text(pages)) and (result := parse_aamva(barcode)):
         return result
     if exe := tesseract_path():
-        for pix in pixmaps:
-            if (mrz := find_mrz(_ocr_lines(pix, exe))) and (result := parse_mrz(mrz)):
+        for page in pages:
+            if (mrz := find_mrz(_ocr_lines(page, exe))) and (result := parse_mrz(mrz)):
                 return result
     return None
 

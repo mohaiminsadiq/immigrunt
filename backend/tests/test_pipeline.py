@@ -316,3 +316,7 @@ def test_long_values_shrink_to_fit_narrow_cells():
     [w] = [w for w in doc[4].widgets() if w.field_name.endswith("P5_EmployerName1[0]")]
     assert w.field_value == "Houston Methodist Hospital Research Institute"
     assert 6 <= w.text_fontsize < 10
+
+
+def test_real_server_does_not_report_demo_mode():
+    assert TestClient(main.app).get("/api/status").json() == {"demo": False}
