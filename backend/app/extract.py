@@ -29,6 +29,7 @@ import ollama
 from pydantic import BaseModel, ValidationError
 
 from .ingest import ModelInput, Upload, to_model_input
+from .normalize import fix_swapped_name
 from .schema import DocumentExtraction
 
 MODEL = os.environ.get("IMMIGRUNT_MODEL", "qwen3-vl:8b-instruct-q4_K_M")
@@ -86,6 +87,8 @@ def fill_defaults(cls: type[BaseModel], data: dict) -> dict:
     """Add null / [] for every field the model omitted, recursively."""
     out = dict(data)
     for name, field in cls.model_fields.items():
+        if not field.is_required():
+            continue
         ann = _unwrap_optional(field.annotation)
         value = out.get(name)
         if typing.get_origin(ann) is list:
@@ -110,6 +113,7 @@ def parse_extraction(content: str) -> DocumentExtraction:
     data = json.loads(content)
     if not isinstance(data, dict):
         raise ValueError("expected a JSON object")
+    data.pop("machine_read", None)
     return DocumentExtraction.model_validate(fill_defaults(DocumentExtraction, data))
 
 
@@ -138,6 +142,11 @@ uncertain_fields.
 digits only. US states: 2-letter USPS codes. Countries: full English names.
 - Names: copy spelling exactly as printed, in normal capitalization (e.g. "GARCIA LOPEZ" \
 -> "Garcia Lopez"). Do not merge or split family names.
+- family_name is the last name or surname (labels: Last Name, Family Name, Surname, Apellidos). \
+given_name is the first name (labels: First Name, Given Name, Nombres). middle_name is everything \
+else. Trust the printed labels over word order. "Rivera, Elena S." means family_name "Rivera", \
+given_name "Elena", middle_name "S.". With no labels and no comma, "Elena S. Rivera" means the same: \
+first word given_name, last word family_name.
 - Green cards: "Resident Since" is date_became_permanent_resident; "USCIS#" is the \
 A-Number. Machine-readable zones (MRZ) are a good cross-check for passport data.
 - Driver's licenses often state height, weight, eye and hair color; use them.
@@ -215,6 +224,8 @@ async def extract_document(
         else:
             try:
                 result = parse_extraction(content)
+                if fix_swapped_name(result.profile, doc.text):
+                    result.observations.append("Family and given name were corrected using the labels in the document.")
                 result.observations.extend(doc.notes)
                 return result
             except ValidationError as exc:

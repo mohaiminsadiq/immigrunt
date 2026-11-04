@@ -209,3 +209,5 @@ input:focus, select:focus, button:focus-visible, .dropzone:focus-visible {
 .finding.verify { border-color: var(--accent); }
 .finding-title { display: flex; justify-content: space-between; gap: 0.8rem; align-items: baseline; font-weight: 600; flex-wrap: wrap; }
 .finding-title .muted { font-weight: 400; }
+.also-read { font-size: 0.75rem; color: var(--muted); }
+.also-read .link { display: inline; padding: 0 0.3rem 0 0; }

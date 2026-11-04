@@ -135,6 +135,7 @@ def parse_aamva(text: str) -> DocumentExtraction | None:
         profile=profile,
         uncertain_fields=uncertain,
         observations=observations,
+        machine_read=True,
     )
 
 
@@ -280,6 +281,7 @@ def parse_mrz(mrz: list[str], today: date | None = None) -> DocumentExtraction |
         profile=profile,
         uncertain_fields=uncertain,
         observations=observations,
+        machine_read=True,
     )
 
 

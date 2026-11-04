@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from enum import Enum
 
+from pydantic.json_schema import SkipJsonSchema
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -213,3 +214,5 @@ class DocumentExtraction(Strict):
         description="Anything a reviewing attorney should know (expired document, name mismatch, "
         "unreadable section, document belongs to someone other than the applicant, ...)"
     )
+    # Set by the MRZ / barcode readers, never by the model: left out of the schema it decodes against.
+    machine_read: SkipJsonSchema[bool] = False

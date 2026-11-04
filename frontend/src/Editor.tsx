@@ -71,17 +71,33 @@ export function Review({ state, sections }: { state: ReviewState; sections: Sect
 // --- field rendering --------------------------------------------------------
 
 function Annotations({ path }: { path: string }) {
-  const { provenance, conflicts, uncertain, issues, onChange } = useContext(Ctx);
+  const { data, provenance, conflicts, uncertain, issues, onChange } = useContext(Ctx);
   const sources = provenance[path];
   const conflict = conflicts[path];
   const flaggedBy = uncertain[path];
   const own = issues[path] ?? [];
   const label = (v: Json) => (v !== null && typeof v === "object" ? summarize(v) : String(v));
+  // Readings that don't count as a conflict but do differ, e.g. a shorter surname on a pay stub.
+  const current = JSON.stringify(getPath(data, path));
+  const otherReadings = (path.includes("name.") ? sources ?? [] : []).filter(
+    (s, i, all) => s.filename && JSON.stringify(s.value) !== current
+      && all.findIndex((x) => JSON.stringify(x.value) === JSON.stringify(s.value)) === i,
+  );
   return (
     <>
       {sources?.length > 0 && !conflict && (
         <div className="source" title={sources.map((s) => s.filename ?? s.filenames?.join(", ")).join("\n")}>
           from {unique(sources.flatMap((s) => (s.filename ? [s.filename] : s.filenames ?? []))).join(", ")}
+        </div>
+      )}
+      {!conflict && otherReadings.length > 0 && (
+        <div className="also-read">
+          Also appears as{" "}
+          {otherReadings.map((s, i) => (
+            <button key={i} type="button" className="link small" onClick={() => onChange(path, s.value)}>
+              {label(s.value)} <span className="muted">({s.filename})</span>
+            </button>
+          ))}
         </div>
       )}
       {conflict && (

@@ -62,7 +62,7 @@ export default function App() {
   /** Re-merge every extraction so far and fold it into the form without overwriting the user's edits. */
   async function remerge() {
     const all = [...quickRef.current, ...modelRef.current]; // instant results first: they win ties
-    const merged = await consolidate(all);
+    const merged = await consolidate(all, hintRef.current);
     const current = profileRef.current ?? merged.profile;
     const userConflicts: Conflict[] = [];
     const next = overlay(current, autoRef.current, merged.profile, "", merged.provenance, userConflicts) as Profile;
@@ -338,7 +338,7 @@ function Upload(props: {
         )}
 
         <label className="hint-field">
-          Applicant's name <span className="muted">(optional; helps tell the applicant apart from family members)</span>
+          Applicant's name <span className="muted">(optional; first name, then last name. Helps tell the applicant apart from family members)</span>
           <input value={props.hint} onChange={(e) => props.setHint(e.target.value)} placeholder="e.g. Elena Rivera" />
         </label>
 

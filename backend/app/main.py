@@ -38,6 +38,7 @@ class NamedExtraction(BaseModel):
 
 class ConsolidateRequest(BaseModel):
     extractions: list[NamedExtraction]
+    applicant_hint: str | None = None
 
 
 class N400Request(BaseModel):
@@ -90,7 +91,7 @@ async def extract_documents(files: list[UploadFile] = File(...), applicant_hint:
 
     documents = [_document_info(u.filename, r) for u, r in zip(uploads, results)]
     ok = [(u.filename, r) for u, r in zip(uploads, results) if not isinstance(r, Exception)]
-    return {"documents": documents, **consolidate(ok)}
+    return {"documents": documents, **consolidate(ok, applicant_hint or None)}
 
 
 @app.post("/api/extract/quick")
@@ -130,7 +131,7 @@ async def extract_one(request: Request, file: UploadFile = File(...), applicant_
 @app.post("/api/consolidate")
 def consolidate_extractions(req: ConsolidateRequest):
     """Merge per-document extractions (earlier entries win ties) into one profile."""
-    return consolidate([(e.filename, e.extraction) for e in req.extractions])
+    return consolidate([(e.filename, e.extraction) for e in req.extractions], req.applicant_hint or None)
 
 
 @app.post("/api/forms/n-400/validate")

@@ -125,12 +125,12 @@ export async function extractDocument(file: File, applicantHint: string, signal:
   return (await check(await fetch("/api/extract/document", { method: "POST", body, signal }))).json();
 }
 
-export async function consolidate(extractions: NamedExtraction[]): Promise<Merged> {
+export async function consolidate(extractions: NamedExtraction[], applicantHint: string): Promise<Merged> {
   const res = await check(
     await fetch("/api/consolidate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ extractions }),
+      body: JSON.stringify({ extractions, applicant_hint: applicantHint.trim() || null }),
     }),
   );
   return res.json();
