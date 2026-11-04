@@ -24,6 +24,7 @@ The review form opens immediately. ID documents are read exactly in about a seco
 | Consolidate | `backend/app/consolidate.py` | Plain Python. Picks the most authoritative source for each field (e.g. green card for the A-Number), records provenance, and reports any disagreement as a conflict for a human to resolve. |
 | Form mapping | `backend/app/forms/n400.py` | A hand-verified map from `Profile` to PDF field. It covers overflow into Part 14 and only fills spouse items for eligibility 1.b/1.d. |
 | Validation | `backend/app/forms/n400_validate.py` | Required fields, formats, the 3/5-year filing window, trips over 6 months or 1 year, gaps in the 5-year history. |
+| Filing analysis | `backend/app/forms/n400_analysis.py` | Cross-checks the completed form the way an officer could: exact day counts for continuous residence and physical presence, refiling dates after a break, Parts 4, 7 and 8 against each other, marriage and spouse-citizenship timing, conditional residence, Selective Service by age, and more. Every finding cites its USCIS source, and our own heuristic thresholds are labelled as such. |
 | Fill | `backend/app/pdf_fill.py` | Fills the AcroForm and removes the XFA packet so every viewer shows the values. |
 | UI | `frontend/src` | React + Vite. Drag-and-drop upload, then a review screen that fills in as documents are read, with per-field sources, conflict pickers, an issue checklist, document progress (stop / retry / add more) and the PDF download. |
 

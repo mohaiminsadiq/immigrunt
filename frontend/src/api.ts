@@ -63,6 +63,36 @@ export class ApiError extends Error {
   }
 }
 
+export interface Authority {
+  label: string;
+  url: string;
+}
+
+export interface Finding {
+  severity: "critical" | "risk" | "verify" | "info";
+  category: string;
+  path: string;
+  title: string;
+  detail: string;
+  action: string | null;
+  authority: Authority | null;
+}
+
+export interface AnalysisResult {
+  filing_date: string;
+  complete: boolean;
+  metrics: {
+    statutory_years: number | null;
+    days_required: number | null;
+    days_present: number | null;
+    days_abroad: number | null;
+    longest_absence_days: number | null;
+    earliest_filing_date: string | null;
+  };
+  findings: Finding[];
+  questions: { topic: string; question: string; why: string; authority: Authority }[];
+}
+
 async function check(res: Response): Promise<Response> {
   if (!res.ok) {
     let detail = res.statusText;
@@ -115,6 +145,17 @@ export async function validateN400(profile: Profile, answers: Answers): Promise<
     }),
   );
   return (await res.json()).issues;
+}
+
+export async function analyzeN400(profile: Profile, answers: Answers): Promise<AnalysisResult> {
+  const res = await check(
+    await fetch("/api/forms/n-400/analyze", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profile, answers }),
+    }),
+  );
+  return res.json();
 }
 
 export async function fillN400(profile: Profile, answers: Answers): Promise<{ blob: Blob; filename: string }> {

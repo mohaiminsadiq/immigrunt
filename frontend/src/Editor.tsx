@@ -287,7 +287,7 @@ function ListField({ spec, path }: { spec: Extract<FieldSpec, { kind: "list" }>;
       {open && (
         <>
           {items.map((_, i) => (
-            <div key={i} className="list-item">
+            <div key={i} className="list-item" data-path={`${path}.${i}`}>
               <div className="list-head">
                 <span>{spec.itemLabel} {i + 1}</span>
                 <span className="actions">

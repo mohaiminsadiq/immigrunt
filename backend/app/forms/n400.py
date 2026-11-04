@@ -46,6 +46,7 @@ class N400Answers(BaseModel):
     request_ssa_card: bool | None = None
     ssa_consent: bool | None = None
     legal_name_change: Name | None = None
+    planned_filing_date: str | None = None  # for analysis only: when the form will be filed (default today)
 
 
 # --- PDF field helpers -------------------------------------------------------

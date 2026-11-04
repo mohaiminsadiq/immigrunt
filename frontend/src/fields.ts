@@ -50,6 +50,7 @@ export const SECTIONS: Section[] = [
     title: "Part 1 · Eligibility & applicant choices",
     fields: [
       { kind: "select", path: "answers.eligibility", label: "Basis of eligibility", options: ELIGIBILITY },
+      { kind: "date", path: "answers.planned_filing_date", label: "Planned filing date (defaults to today)" },
       { kind: "text", path: "answers.eligibility_other_explanation", label: "Explanation (if G. Other)", wide: true },
       { kind: "yesno", path: "answers.parent_us_citizen_before_18", label: "Parent was a U.S. citizen before applicant turned 18? (Item 10)" },
       { kind: "yesno", path: "answers.disability_exception", label: "Requesting disability exception / filing N-648? (Item 11)" },

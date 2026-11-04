@@ -158,14 +158,10 @@ def test_validation_happy_path_has_no_errors():
 def test_validation_catches_problems():
     p = sample_profile()
     p.a_number = "12345"
-    p.date_became_permanent_resident = "2025-01-01"
-    p.trips_outside_us[0].date_returned_us = "2024-09-01"  # ~8.5 months
     p.physical_address.state = "XX"
     issues = validate(p, sample_answers(), today=date(2026, 11, 3))
     by_path = {(i["path"], i["severity"]) for i in issues}
     assert ("a_number", "error") in by_path
-    assert ("date_became_permanent_resident", "error") in by_path  # too early to file
-    assert ("trips_outside_us.0", "warning") in by_path
     assert ("physical_address.state", "error") in by_path
 
 

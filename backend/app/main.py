@@ -17,7 +17,7 @@ from pydantic import BaseModel
 
 from . import extract, quick
 from .consolidate import consolidate, empty_profile
-from .forms import n400, n400_validate
+from .forms import n400, n400_analysis, n400_validate
 from .ingest import UnsupportedFile, Upload
 from .pdf_fill import fill_pdf
 from .schema import DocumentExtraction, Profile
@@ -136,6 +136,12 @@ def consolidate_extractions(req: ConsolidateRequest):
 @app.post("/api/forms/n-400/validate")
 def validate_n400(req: N400Request):
     return {"issues": n400_validate.validate(req.profile, req.answers)}
+
+
+@app.post("/api/forms/n-400/analyze")
+def analyze_n400(req: N400Request):
+    """What an officer could find by cross-checking the completed form."""
+    return n400_analysis.analyze(req.profile, req.answers)
 
 
 @app.post("/api/forms/n-400/fill")

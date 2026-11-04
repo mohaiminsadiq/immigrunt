@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  ApiError, consolidate, extractDocument, fillN400, getEmpty, quickExtract, validateN400,
-  type Answers, type Conflict, type DocumentResult, type Issue, type Json, type NamedExtraction, type Profile,
+  ApiError, analyzeN400, consolidate, extractDocument, fillN400, getEmpty, quickExtract, validateN400,
+  type AnalysisResult, type Answers, type Conflict, type DocumentResult, type Issue, type Json, type NamedExtraction, type Profile,
   type Source,
 } from "./api";
+import { AnalysisPanel } from "./Analysis";
 import { Review, setPath, type ReviewState } from "./Editor";
 import { SECTIONS } from "./fields";
 
@@ -370,6 +371,7 @@ function ReviewScreen(props: {
 }) {
   const { profile, answers, extracted, resolved, jobs } = props;
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const addInput = useRef<HTMLInputElement>(null);
@@ -378,6 +380,7 @@ function ReviewScreen(props: {
   useEffect(() => {
     const t = setTimeout(() => {
       validateN400(profile, answers).then(setIssues).catch((e) => setError((e as Error).message));
+      analyzeN400(profile, answers).then(setAnalysis).catch((e) => setError((e as Error).message));
     }, 350);
     return () => clearTimeout(t);
   }, [profile, answers]);
@@ -387,6 +390,11 @@ function ReviewScreen(props: {
   const state: ReviewState = useMemo(() => {
     const byPath: Record<string, Issue[]> = {};
     issues.forEach((i) => (byPath[i.path] ??= []).push(i));
+    analysis?.findings.forEach((f) => {
+      if (f.severity === "critical" || f.severity === "risk") {
+        (byPath[f.path] ??= []).push({ severity: f.severity === "critical" ? "error" : "warning", path: f.path, message: f.title });
+      }
+    });
     const uncertain: Record<string, string[]> = {};
     extracted.documents.forEach((d) => d.uncertain_fields?.forEach((p) => (uncertain[p] ??= []).push(d.filename)));
     resolved.forEach((p) => delete uncertain[p]);
@@ -410,7 +418,7 @@ function ReviewScreen(props: {
         if (done.length) props.setResolved(new Set([...resolved, ...done]));
       },
     };
-  }, [data, issues, extracted, resolved, profile, answers, props]);
+  }, [data, issues, analysis, extracted, resolved, profile, answers, props]);
 
   const counts = {
     error: issues.filter((i) => i.severity === "error").length,
@@ -419,8 +427,12 @@ function ReviewScreen(props: {
     uncertain: Object.keys(state.uncertain).length,
   };
 
+  const critical = analysis?.findings.filter((f) => f.severity === "critical").length ?? 0;
+  const risks = analysis?.findings.filter((f) => f.severity === "risk").length ?? 0;
+
   async function download() {
     if (counts.error && !confirm(`There ${counts.error === 1 ? "is 1 error" : `are ${counts.error} errors`} left. Download anyway?`)) return;
+    if (critical && !confirm(`The filing analysis found ${critical} issue${critical === 1 ? "" : "s"} likely to cause rejection or denial. Download anyway?`)) return;
     setDownloading(true);
     setError(null);
     try {
@@ -444,6 +456,7 @@ function ReviewScreen(props: {
         {error && <div className="banner error" role="alert">{error}</div>}
         <Progress jobs={jobs} onStop={props.onStop} />
         <Review state={state} sections={SECTIONS} />
+        <AnalysisPanel analysis={analysis} onJump={jump} />
       </div>
 
       <aside className="sidebar">
@@ -454,6 +467,15 @@ function ReviewScreen(props: {
             <Stat n={counts.conflicts} label="conflicts" tone="conflict" />
             <Stat n={counts.uncertain} label="to verify" tone="uncertain" />
           </div>
+          {analysis && (
+            <a href="#filing-analysis" className={`analysis-link ${critical ? "critical" : risks ? "risk" : "clear"}`}
+              onClick={(e) => { e.preventDefault(); document.getElementById("filing-analysis")?.scrollIntoView({ behavior: "smooth" }); }}>
+              <strong>Filing analysis:</strong>{" "}
+              {critical || risks
+                ? [critical && `${critical} likely denial`, risks && `${risks} to prepare for`].filter(Boolean).join(", ")
+                : "no major issues so far"}
+            </a>
+          )}
           <button type="button" className="primary block" onClick={download} disabled={downloading}>
             {downloading ? "Generating…" : "Download filled N-400 (PDF)"}
           </button>

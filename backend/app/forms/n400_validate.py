@@ -3,15 +3,16 @@
 Severity:
   error   - the form would be wrong or incomplete as filled
   warning - likely needs attention or attorney judgment
-  info    - helpful context (e.g. earliest filing date)
+  info    - helpful context
 
-These are aids for the reviewer, not legal conclusions.
+Whether the answers hold up against the eligibility rules and each other is the job of
+n400_analysis. These are aids for the reviewer, not legal conclusions.
 """
 
 from __future__ import annotations
 
 import re
-from datetime import date, timedelta
+from datetime import date
 
 from ..schema import Address, Profile
 from .n400 import Eligibility, N400Answers, overflow_count
@@ -66,6 +67,11 @@ def validate(profile: Profile, answers: N400Answers, today: date | None = None) 
         add("error", "answers.eligibility", "Select the basis of eligibility (Part 1).")
     elif answers.eligibility == Eligibility.OTHER and not answers.eligibility_other_explanation:
         add("error", "answers.eligibility_other_explanation", "Explain the 'other' basis of eligibility.")
+    if answers.eligibility in (Eligibility.SPOUSE_OF_CITIZEN, Eligibility.SPOUSE_QUALIFIED_EMPLOYMENT) and (
+            not p.spouse or not p.spouse.name.family_name):
+        add("error", "spouse", "Spouse information is required for this basis of eligibility.")
+    elif p.spouse and answers.eligibility not in (None, Eligibility.SPOUSE_OF_CITIZEN, Eligibility.SPOUSE_QUALIFIED_EMPLOYMENT):
+        add("info", "spouse", "Spouse details (items 4-8) are omitted: only required for eligibility 1.b / 1.d.")
 
     # Formats
     if p.a_number and not re.fullmatch(r"\d{8,9}", re.sub(r"\D", "", p.a_number)):
@@ -109,68 +115,6 @@ def validate(profile: Profile, answers: N400Answers, today: date | None = None) 
         elif (d := _parse(value)) and d > today:
             add("error", path, "Date is in the future.")
 
-    # Eligibility timing (statutory residence period, 90-day early filing window)
-    lpr = _parse(p.date_became_permanent_resident)
-    if lpr and answers.eligibility in (Eligibility.GENERAL, Eligibility.SPOUSE_OF_CITIZEN):
-        years = 3 if answers.eligibility == Eligibility.SPOUSE_OF_CITIZEN else 5
-        earliest = _add_years(lpr, years) - timedelta(days=90)
-        if today < earliest:
-            add("error", "date_became_permanent_resident",
-                f"Earliest filing date for the {years}-year rule is {earliest:%m/%d/%Y} "
-                "(statutory period minus 90 days).")
-        else:
-            add("info", "date_became_permanent_resident",
-                f"Residence period met: eligible to file since {earliest:%m/%d/%Y} under the {years}-year rule.")
-    if answers.eligibility == Eligibility.SPOUSE_OF_CITIZEN:
-        if p.marital_status and p.marital_status.value != "married":
-            add("error", "marital_status", "Spouse-of-citizen eligibility requires being currently married.")
-        if not p.spouse or not p.spouse.name.family_name:
-            add("error", "spouse", "Spouse information is required for spouse-of-citizen eligibility.")
-        elif p.spouse.is_us_citizen is False:
-            add("error", "spouse.is_us_citizen", "Spouse must be a US citizen for this eligibility basis.")
-        elif (m := _parse(p.spouse.date_of_marriage)) and _add_years(m, 3) - timedelta(days=90) > today:
-            add("warning", "spouse.date_of_marriage",
-                "Married less than 3 years; confirm the 3-year marital union requirement.")
-    elif p.spouse and answers.eligibility not in (None, Eligibility.SPOUSE_QUALIFIED_EMPLOYMENT):
-        add("info", "spouse", "Spouse details (items 4-8) are omitted: only required for eligibility 1.b / 1.d.")
-
-    # Continuous residence: long trips
-    for i, trip in enumerate(p.trips_outside_us):
-        left, back = _parse(trip.date_left_us), _parse(trip.date_returned_us)
-        path = f"trips_outside_us.{i}"
-        if not left or not back:
-            add("warning", path, "Trip is missing a departure or return date.")
-            continue
-        if back < left:
-            add("error", path, "Return date is before departure date.")
-        elif (back - left).days >= 365:
-            add("error", path, f"Trip of {(back - left).days} days (1 year or more) breaks continuous residence; "
-                               "attorney review required.")
-        elif (back - left).days > 180:
-            add("warning", path, f"Trip of {(back - left).days} days (more than 6 months) creates a presumption "
-                                 "of broken continuous residence; evidence may be needed.")
-
-    # 5-year history coverage (addresses and employment)
-    window_start = _add_years(today, -5)
-
-    def coverage_gaps(periods: list[tuple[date | None, date | None]], label: str, path: str):
-        spans = sorted((s, e or today) for s, e in periods if s)
-        if not spans:
-            return
-        if spans[0][0] > window_start + timedelta(days=31):
-            add("warning", path, f"{label} history starts {spans[0][0]:%m/%d/%Y}; the last 5 years "
-                                 f"(since {window_start:%m/%d/%Y}) should be covered.")
-        reach = spans[0][1]
-        for s, e in spans[1:]:
-            if (s - reach).days > 31:
-                add("warning", path, f"Gap in {label.lower()} history from {reach:%m/%d/%Y} to {s:%m/%d/%Y}.")
-            reach = max(reach, e)
-
-    coverage_gaps(
-        [(_parse(p.physical_address_since), None)]
-        + [(_parse(a.date_from), _parse(a.date_to)) for a in p.previous_addresses],
-        "Address", "previous_addresses")
-    coverage_gaps([(_parse(j.date_from), _parse(j.date_to)) for j in p.employment], "Employment", "employment")
     if p.employment and p.employment[0].date_to:
         add("warning", "employment.0",
             "Row 1 of Part 7 is pre-printed 'PRESENT'. Add a current entry first "
