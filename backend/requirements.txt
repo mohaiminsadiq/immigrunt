@@ -1,0 +1,12 @@
+ollama>=0.6
+fastapi>=0.120
+uvicorn[standard]
+python-multipart
+pymupdf>=1.26
+python-docx
+pydantic>=2.10
+pytest
+httpx
+zxing-cpp>=3
+pycountry
+numpy

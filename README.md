@@ -1,0 +1,87 @@
+# Immigrunt
+
+AI assistant that fills US immigration forms from a client's documents. First form: **N-400** (Application for Naturalization, edition 01/20/25).
+
+## Pipeline
+
+```
+upload ──► quick pass (~1 s) ──► review UI opens ◄── consolidate ◄── extract (local VLM, per doc, background)
+           license barcode,          edit while the      ranks sources,   structured output into the
+           passport/green card MRZ   model works         flags conflicts  canonical Profile schema
+                                          │
+                                          ▼
+                                      validate ──► fill PDF (PyMuPDF, XFA removed)
+```
+
+The review form opens immediately. ID documents are read exactly in about a second, and the local model reads everything else one document at a time in the background. Values fill in as each document finishes. A field the user has edited is never overwritten: if a document disagrees with it, the field is flagged instead.
+
+| Step | Where | Notes |
+|---|---|---|
+| Quick pass | `backend/app/quick.py` | No model. Decodes the PDF417 barcode on driver's licenses and state IDs (AAMVA: name, DOB, sex, height, weight, eyes, hair, address) with zxing-cpp, and reads the MRZ on passports and green cards with Tesseract, checked against the MRZ check digits. Exact when it succeeds; anything else is left to the model. |
+| Ingest | `backend/app/ingest.py` | No separate OCR. PDF pages with a text layer are sent as text, and scanned pages are rendered to images (at most 6 per document). Photos are normalized and downscaled. `.docx` and `.txt` are converted to text. |
+| Extract | `backend/app/extract.py` | One call per document to a local vision model through Ollama. Decoding is constrained to the `DocumentExtraction` JSON schema, the output is validated with Pydantic, and a failed attempt is retried once. Documents never leave the machine. |
+| Schema | `backend/app/schema.py` | The `Profile` model doesn't depend on any one form. Every field is nullable, so the model has to say "unknown" explicitly. |
+| Consolidate | `backend/app/consolidate.py` | Plain Python. Picks the most authoritative source for each field (e.g. green card for the A-Number), records provenance, and reports any disagreement as a conflict for a human to resolve. |
+| Form mapping | `backend/app/forms/n400.py` | A hand-verified map from `Profile` to PDF field. It covers overflow into Part 14 and only fills spouse items for eligibility 1.b/1.d. |
+| Validation | `backend/app/forms/n400_validate.py` | Required fields, formats, the 3/5-year filing window, trips over 6 months or 1 year, gaps in the 5-year history. |
+| Fill | `backend/app/pdf_fill.py` | Fills the AcroForm and removes the XFA packet so every viewer shows the values. |
+| UI | `frontend/src` | React + Vite. Drag-and-drop upload, then a review screen that fills in as documents are read, with per-field sources, conflict pickers, an issue checklist, document progress (stop / retry / add more) and the PDF download. |
+
+The server is stateless: uploads are processed in memory and never written to disk.
+
+## Local model
+
+Default: **Qwen3-VL 8B Instruct** (`qwen3-vl:8b-instruct-q4_K_M`, about 6 GB, Apache 2.0). It's a vision-language model that's strong at OCR and document understanding.
+
+Benchmark: 4 synthetic client documents (Word questionnaire, text PDF, scanned PDF, phone photo), 36 checked fields, run on a 2019 laptop (i9-9980HK, 32 GB RAM, 4 GB GTX 1650):
+
+| Model | Correct fields | Time per document | Notes |
+|---|---|---|---|
+| `qwen3-vl:8b-instruct-q4_K_M` (default) | 35/36 | 6–12 min | The one miss (a middle initial) is now handled by consolidation |
+| `qwen3-vl:4b-instruct-q4_K_M` | 31/36 | 2–5 min | Misses were omissions (phone, email, maiden name) and a name-split error flagged as a conflict |
+| `qwen3-vl:2b-instruct-q4_K_M` | 21/36 | 2–3 min | **Not supported:** confused the employer's address with the home address and invented values |
+
+Use 8B on machines that can run it: Apple Silicon or a GPU with 8 GB or more, where it takes well under a minute per document. On older or GPU-less laptops, set `IMMIGRUNT_MODEL=qwen3-vl:4b-instruct-q4_K_M`. 4B's errors were mostly blanks, which validation and review catch, rather than wrong values.
+
+| Setting (env var) | Default | |
+|---|---|---|
+| `IMMIGRUNT_MODEL` | `qwen3-vl:8b-instruct-q4_K_M` | any Ollama vision model |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | |
+| `IMMIGRUNT_NUM_CTX_TEXT` | `8192` | context for text documents and single photos |
+| `IMMIGRUNT_NUM_CTX` | `24576` | context for multi-page scans; lower it to save memory |
+| `IMMIGRUNT_CONCURRENCY` | `1` | raise only on a machine with a large GPU |
+| `IMMIGRUNT_TESSERACT` | found on `PATH` or in `C:\Program Files\Tesseract-OCR` | Tesseract for MRZ reading; without it, passports and green cards go to the model only |
+
+Speed depends almost entirely on how much of the model fits in GPU memory. Output is capped at 2,048 tokens, so a model stuck in a loop fails that document instead of running indefinitely.
+
+Not filled on purpose: **Part 9** (good moral character), **Part 10** (fee reduction) and the signatures. These are sworn answers from the applicant.
+
+## Run
+
+```bash
+# backend
+cd backend
+python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # (bin/ on macOS/Linux)
+# install Ollama (https://ollama.com), then:
+ollama pull qwen3-vl:8b-instruct-q4_K_M
+# optional, for passport / green card MRZ: install Tesseract OCR
+#   Windows: winget install UB-Mannheim.TesseractOCR   macOS: brew install tesseract
+.venv/Scripts/python -m uvicorn app.main:app --port 8000
+
+# frontend (dev, proxies /api to :8000)
+cd frontend && npm install && npm run dev
+# or build it once and let the backend serve it at http://localhost:8000
+npm run build
+```
+
+Demo without Ollama (model stubbed with canned extractions):
+
+```bash
+cd backend && .venv/Scripts/python -m tests.demo_server
+```
+
+Tests: `cd backend && .venv/Scripts/python -m pytest`
+
+## Adding a form
+
+Add `backend/app/forms/<form>.py` with a `build_fields(profile, answers)` mapping and a validator, then expose it in `main.py`. The `Profile` schema and the extraction step are shared across forms. When mapping a new USCIS PDF, render it with field names overlaid. Its tooltips and field names are often wrong (the N-400 children table uses fields named `P7_EmployerName*`).
