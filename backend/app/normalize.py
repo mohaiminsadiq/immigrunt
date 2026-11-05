@@ -90,6 +90,26 @@ def dates_spelled_out(text: str) -> set[date]:
     return found - {None}
 
 
+# US-issued documents write numeric dates month first, however foreign the holder. Passports and foreign
+# civil records may not, so their numbers stay ambiguous.
+MONTH_FIRST_DOCUMENTS = {D.GREEN_CARD, D.EAD, D.USCIS_NOTICE, D.DRIVERS_LICENSE, D.TAX_RETURN, D.PAY_STUB_OR_W2}
+_NUMERIC_DATE = re.compile(r"(?<![\d/.-])(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})(?![\d/-])")
+
+
+def dates_month_first(text: str) -> set[date]:
+    """Numeric dates in a document known to write the month first."""
+    found = set()
+    for m in _NUMERIC_DATE.finditer(text):
+        year = int(m[4])
+        if len(m[4]) == 2:
+            year += 2000 if year <= date.today().year % 100 + 10 else 1900
+        try:
+            found.add(date(year, int(m[1]), int(m[3])))
+        except ValueError:
+            continue
+    return found
+
+
 def canonical_date(value: str | None) -> tuple[str | None, bool]:
     """(ISO date, whether day and month could be the other way round). Unparseable text is returned as is."""
     text = (value or "").strip()
@@ -255,11 +275,12 @@ def canonicalize(ext: DocumentExtraction) -> DocumentExtraction:
     data = ext.model_copy(deep=True)
     p = data.profile
     uncertain = list(data.uncertain_fields)
+    month_first = data.document_type in MONTH_FIRST_DOCUMENTS
 
     def fix_date(obj, attr: str, path: str):
         value, ambiguous = canonical_date(getattr(obj, attr))
         setattr(obj, attr, value)
-        if ambiguous and path not in uncertain:
+        if ambiguous and not month_first and path not in uncertain:
             uncertain.append(path)
 
     p.name = clean_name(p.name)
@@ -495,13 +516,16 @@ def reconcile_names(readings: list[Reading], hint: str | None = None) -> tuple[N
 _DATE_FIELDS = re.compile(r"(^|_)(date|since|expiration)(_|$)")
 
 
-def fix_swapped_dates(profile: Profile, text: str) -> list[str]:
-    """Correct dates the model turned around, using what the document itself spells out.
+def fix_swapped_dates(profile: Profile, text: str, month_first: bool = False) -> list[str]:
+    """Correct dates the model turned around, using what the document itself says.
 
-    "3 April 1988" read as 1988-03-04 is changed only if the document names the swapped date and doesn't
-    name the model's, so two real dates like 3 April and 4 March are both safe. Returns the paths changed.
+    "3 April 1988" read as 1988-03-04 is changed only if the document states the swapped date and doesn't
+    state the model's, so two real dates like 3 April and 4 March are both safe. With `month_first`, numeric
+    dates count as stated too, read month first. Returns the paths changed.
     """
     spelled = dates_spelled_out(text)
+    if month_first:
+        spelled |= dates_month_first(text)
     changed: list[str] = []
 
     def walk(model: BaseModel, prefix: str):

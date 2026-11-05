@@ -166,14 +166,14 @@ def tesseract_path() -> str | None:
     return next((c for c in candidates if c and os.path.exists(c)), None)
 
 
-def _mrz_region(img: np.ndarray) -> np.ndarray:
+def _mrz_region(img: np.ndarray, region: float = MRZ_REGION) -> np.ndarray:
     """The bottom of the document: trim the scanner or table background first, so a card on a
     letter-size scan is found, then crop before shrinking, so the small MRZ text stays legible."""
     content = np.abs(img.astype(np.int16) - int(np.median(img[::8, ::8]))) > 40
     rows, cols = np.flatnonzero(content.mean(1) > 0.002), np.flatnonzero(content.mean(0) > 0.002)
     if rows.size and cols.size:
         img = img[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
-    img = img[int(img.shape[0] * (1 - MRZ_REGION)):]
+    img = img[int(img.shape[0] * (1 - region)):]
     if max(img.shape) > OCR_MAX_EDGE:
         step = max(img.shape) // OCR_MAX_EDGE + 1
         h, w = img.shape[0] // step, img.shape[1] // step
@@ -181,8 +181,8 @@ def _mrz_region(img: np.ndarray) -> np.ndarray:
     return img
 
 
-def _ocr_lines(img: np.ndarray, exe: str) -> list[str]:
-    img = _mrz_region(img)
+def _ocr_lines(img: np.ndarray, exe: str, region: float = MRZ_REGION) -> list[str]:
+    img = _mrz_region(img, region)
     result = subprocess.run(
         [exe, "stdin", "stdout", "--psm", "11", "-c", f"tessedit_char_whitelist={MRZ_CHARS}"],
         input=f"P5\n{img.shape[1]} {img.shape[0]}\n255\n".encode() + img.tobytes(),
@@ -247,12 +247,12 @@ def parse_mrz(mrz: list[str], today: date | None = None) -> DocumentExtraction |
         expiry, ok_exp = _checked(l2[21:27], l2[27], numeric=True)
         nationality = _country(l2[10:13])
         profile.passport_number = number.replace("<", "")
-        profile.passport_expiration = _mrz_date(expiry, future=True, today=today)
+        profile.passport_expiration = _mrz_date(expiry, future=True, today=today) if ok_exp else None
         profile.country_of_citizenship = nationality
         if not ok_num:
             uncertain.append("passport_number")
         if not ok_exp:
-            uncertain.append("passport_expiration")
+            observations.append("The passport expiry date in the MRZ failed its check digit, so it wasn't used.")
         if not nationality:
             uncertain.append("country_of_citizenship")
         what = f"{_country(l1[2:5]) or l1[2:5]} passport"
@@ -283,9 +283,11 @@ def parse_mrz(mrz: list[str], today: date | None = None) -> DocumentExtraction |
     profile.name = Name(family_name=family, given_name=given_first or None, middle_name=middle or None)
     if middle:
         uncertain.append("name.middle_name")  # the MRZ does not separate given and middle names
-    profile.date_of_birth = _mrz_date(dob, future=False, today=today)
+    # A date that fails its check digit is a misread, often shifted by a lost character. Leave it for the
+    # model to read, because a machine-read value would otherwise outrank a correct one.
+    profile.date_of_birth = _mrz_date(dob, future=False, today=today) if ok_dob else None
     if not ok_dob:
-        uncertain.append("date_of_birth")
+        observations.append("The date of birth in the MRZ failed its check digit, so it wasn't used.")
     profile.sex = {"M": Sex.M, "F": Sex.F}.get(sex)
 
     observations.insert(0, "Read from the machine-readable zone (MRZ).")
@@ -338,7 +340,11 @@ def quick_extract(upload: Upload) -> DocumentExtraction | None:
         return result
     if exe := tesseract_path():
         for page in pages:
-            if (mrz := find_mrz(_ocr_lines(page, exe))) and (result := parse_mrz(mrz)):
+            lines = _ocr_lines(page, exe)
+            mrz = find_mrz(lines)
+            if not mrz and any("<<" in line for line in lines):  # a tightly cropped strip: part of it was cut off
+                mrz = find_mrz(_ocr_lines(page, exe, region=1.0))
+            if mrz and (result := parse_mrz(mrz)):
                 return result
     return None
 

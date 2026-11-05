@@ -30,7 +30,7 @@ import ollama
 from pydantic import BaseModel, ValidationError
 
 from .ingest import PYMUPDF_LOCK, ModelInput, Upload, to_model_input
-from .normalize import fix_swapped_dates, fix_swapped_name
+from .normalize import MONTH_FIRST_DOCUMENTS, fix_swapped_dates, fix_swapped_name
 from .schema import DocumentExtraction
 
 MODEL = os.environ.get("IMMIGRUNT_MODEL", "qwen3-vl:8b-instruct-q4_K_M")
@@ -139,6 +139,8 @@ that person's facts in the matching profile section (spouse, children) and say s
 observations.
 - Dates: YYYY-MM-DD. If only month and year are given use day 01 and list the field in \
 uncertain_fields.
+- Numeric dates on US-issued documents (green cards, driver's licenses, USCIS notices, tax forms) are month first: \
+"11/08/16" is 2016-11-08. A date with the month in words needs no interpreting: "03 APR 1985" is 1985-04-03.
 - A-Number: 9 digits, digits only (pad 8-digit numbers with a leading zero). SSN: 9 \
 digits only. US states: 2-letter USPS codes. Countries: full English names.
 - Names: copy spelling exactly as printed, in normal capitalization (e.g. "GARCIA LOPEZ" \
@@ -245,7 +247,8 @@ async def extract_document(
                 source_text = doc.text
                 if doc.images:  # scans and photos: read the page ourselves, which takes seconds
                     source_text += "\n" + await asyncio.to_thread(_ocr_text, upload)
-                for path in fix_swapped_dates(result.profile, source_text):
+                month_first = result.document_type in MONTH_FIRST_DOCUMENTS
+                for path in fix_swapped_dates(result.profile, source_text, month_first):
                     result.observations.append(f"{path}: day and month corrected to match the date written in the document.")
                 result.observations.extend(doc.notes)
                 return result

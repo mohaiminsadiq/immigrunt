@@ -34,7 +34,10 @@ def test_mrz_repairs_ocr_digit_confusion_and_flags_bad_checks():
     assert quick.parse_mrz([l1, misread], TODAY).profile.date_of_birth == "1988-03-14"
     broken = l2[:13] + "880315" + l2[19:]  # wrong digit: check digit no longer matches
     r = quick.parse_mrz([l1, broken], TODAY)
-    assert "date_of_birth" in r.uncertain_fields
+    assert r.profile.date_of_birth is None  # not used, so it can't outrank a correct reading
+    assert any("failed its check digit" in o for o in r.observations)
+    shifted = quick.parse_mrz([l1, l2[1:] + "<"], TODAY)  # OCR lost a character, so every position moved
+    assert shifted.profile.date_of_birth is None and shifted.profile.passport_expiration is None
 
 
 def test_green_card_mrz():
@@ -143,3 +146,15 @@ def test_quick_extract_runs_in_parallel():
         results = list(pool.map(lambda n: quick.quick_extract(Upload(n, "image/png", (OUT / n).read_bytes())), names))
     assert [r.document_type for r in results] == [
         DocumentType.DRIVERS_LICENSE, DocumentType.PASSPORT, DocumentType.GREEN_CARD] * 2
+
+
+def test_quick_extract_reads_a_strip_cropped_tightly_to_its_lines():
+    if not quick.tesseract_path():
+        pytest.skip("Tesseract is not installed")
+    doc = pymupdf.open()
+    page = doc.new_page(width=856, height=260)
+    for i, line in enumerate(td1_green_card("012345678", "850403", "F", "261108", "NGA", "ADEYEMI", "KEMI")):
+        page.insert_text((40, 60 + i * 60), line, fontsize=32, fontname="cour")
+    r = quick.quick_extract(Upload("back.png", "image/png", page.get_pixmap(dpi=100).tobytes("png")))
+    assert r is not None and r.document_type == DocumentType.GREEN_CARD
+

@@ -561,3 +561,56 @@ def test_the_page_is_never_served_stale():
     if not main.FRONTEND_DIST.exists():
         pytest.skip("frontend is not built")
     assert TestClient(main.app).get("/").headers["cache-control"] == "no-cache"
+
+
+def test_a_model_swap_of_a_numeric_date_on_a_green_card_is_corrected(monkeypatch):
+    import asyncio
+    answer = {"document_type": "green_card", "summary": "x", "uncertain_fields": [], "observations": [],
+              "profile": {"name": {}, "date_became_permanent_resident": "2016-08-11"}}
+    extract, client = _fake_model(monkeypatch, answer)
+    r = asyncio.run(extract.extract_document(client, Upload("c.txt", "text/plain", b"Resident Since: 11/08/16")))
+    assert r.profile.date_became_permanent_resident == "2016-11-08"
+    answer["document_type"] = "passport"
+    extract, client = _fake_model(monkeypatch, answer)
+    r = asyncio.run(extract.extract_document(client, Upload("c.txt", "text/plain", b"Issued: 11/08/16")))
+    assert r.profile.date_became_permanent_resident == "2016-08-11"
+
+
+def test_a_document_lists_what_it_said_with_explicit_labels():
+    from app.document_fields import document_fields
+    from app.schema import DocumentExtraction, DocumentType
+
+    p = sample_profile()
+    p.date_of_birth = "04/03/1985"
+    p.height_inches = 0
+    ext = DocumentExtraction(document_type=DocumentType.GREEN_CARD, summary="", profile=p, uncertain_fields=[], observations=[])
+    fields = {f["label"]: f["value"] for f in document_fields(ext)}
+    assert fields["First name"] == "Elena" and fields["Last name"] == "Rivera" and fields["Middle name"] == "Sofia"
+    assert fields["Date of birth"] == "April 3, 1985"  # normalized, month in words
+    assert fields["Other name 1"] == "Elena Morales"
+    assert fields["Current address"] == "1200 Barton Springs Rd, APT 4B, Austin, TX 78704, United States"
+    assert fields["Spouse's first name"] == "Daniel" and fields["Spouse is a U.S. citizen"] == "Yes"
+    assert fields["Height"] == "5 ft 0 in" and fields["Marital status"] == "married"
+    assert fields["Trip 1"] == "December 20, 2023 to January 5, 2024, Mexico"
+    assert fields["Job or school 1"].startswith("Acme Health, Registered Nurse") and fields["Job or school 1"].endswith("to present")
+    assert "date_of_birth" not in fields and "name.given_name" not in fields
+
+
+def test_a_document_only_lists_what_it_stated():
+    from app.document_fields import document_fields
+    from app.schema import DocumentExtraction, DocumentType, Name
+
+    p = empty_profile()
+    p.name = Name(family_name="Rivera", given_name=None, middle_name=None)
+    ext = DocumentExtraction(document_type=DocumentType.OTHER, summary="", profile=p, uncertain_fields=[], observations=[])
+    assert document_fields(ext) == [{"label": "Last name", "value": "Rivera"}]
+    p.name = Name(family_name=None, given_name=None, middle_name=None)
+    assert document_fields(ext) == []
+
+
+def test_routes_return_labeled_fields_for_a_document():
+    f = OUT / "drivers_license_back.png"
+    r = TestClient(main.app).post("/api/extract/quick", files={"file": (f.name, f.read_bytes(), "image/png")}).json()
+    labels = {x["label"] for x in r["document"]["fields"]}
+    assert {"First name", "Last name", "Date of birth", "Current address"} <= labels
+

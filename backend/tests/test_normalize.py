@@ -1,8 +1,11 @@
+from datetime import date
+
 import pytest
 
 from app.consolidate import consolidate, empty_profile
 from app.normalize import (
-    canonical_address, canonical_country, canonical_date, canonical_state, fix_swapped_dates, fix_swapped_name,
+    canonical_address, canonical_country, canonical_date, canonical_state, canonicalize, dates_month_first,
+    fix_swapped_dates, fix_swapped_name,
 )
 from app.schema import Address, DocumentExtraction, DocumentType as D, Name, Profile, Trip
 
@@ -353,4 +356,30 @@ def test_dates_are_left_alone_when_the_document_supports_them_or_says_nothing():
     assert fix_swapped_dates(same, "4 April 1988") == []
     not_swappable = _with_dates(date_of_birth="1988-04-13")
     assert fix_swapped_dates(not_swappable, "13 April 1988") == []
+
+
+def test_numeric_dates_correct_a_swap_only_on_month_first_documents():
+    card = "Date of Birth 03 APR 1985  Resident Since: 11/08/16  Card Expires: 11/08/26"
+    p = _with_dates(date_of_birth="1985-04-03", date_became_permanent_resident="2016-08-11")
+    assert fix_swapped_dates(p, card, month_first=True) == ["date_became_permanent_resident"]
+    assert p.date_became_permanent_resident == "2016-11-08" and p.date_of_birth == "1985-04-03"
+
+    foreign = _with_dates(date_became_permanent_resident="2016-08-11")
+    assert fix_swapped_dates(foreign, card) == []  # a passport's numbers may really be day first
+    assert foreign.date_became_permanent_resident == "2016-08-11"
+
+
+def test_month_first_dates_are_read_in_every_common_form():
+    assert dates_month_first("04/03/1985 11-08-2016 11/08/16 12.25.2020") == {
+        date(1985, 4, 3), date(2016, 11, 8), date(2020, 12, 25)}
+    assert dates_month_first("13/40/2020 4/3 2020 1/2/3/2020 04/03-1985") == set()
+
+
+def test_month_first_card_is_not_flagged_as_ambiguous_but_a_passport_is():
+    card = ext(D.GREEN_CARD, date_became_permanent_resident="11/08/16")
+    merged = consolidate([("card.png", card)])
+    assert merged["profile"].date_became_permanent_resident == "2016-11-08"
+    assert "date_became_permanent_resident" not in canonicalize(card).uncertain_fields
+    passport = ext(D.PASSPORT, date_of_birth="04/03/1985")
+    assert "date_of_birth" in canonicalize(passport).uncertain_fields
 
