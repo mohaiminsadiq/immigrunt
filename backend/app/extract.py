@@ -21,6 +21,7 @@ import asyncio
 import copy
 import json
 import os
+import re
 import types
 import typing
 
@@ -28,7 +29,7 @@ import httpx
 import ollama
 from pydantic import BaseModel, ValidationError
 
-from .ingest import ModelInput, Upload, to_model_input
+from .ingest import PYMUPDF_LOCK, ModelInput, Upload, to_model_input
 from .normalize import fix_swapped_name
 from .schema import DocumentExtraction
 
@@ -208,7 +209,8 @@ async def check_model(client: ollama.AsyncClient) -> None:
 async def extract_document(
     client: ollama.AsyncClient, upload: Upload, applicant_hint: str | None = None
 ) -> DocumentExtraction:
-    doc = to_model_input(upload)
+    with PYMUPDF_LOCK:
+        doc = to_model_input(upload)
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, _user_message(upload.filename, doc, applicant_hint)]
     for attempt in range(1, MAX_ATTEMPTS + 1):
         response = await client.chat(
@@ -255,3 +257,60 @@ async def extract_all(
             return await extract_document(client, upload, applicant_hint)
 
     return await asyncio.gather(*(one(u) for u in uploads), return_exceptions=True)
+
+
+# --- smaller jobs for the same local model ------------------------------------------------------
+
+class _Stamp(BaseModel):
+    date: str | None
+    place: str | None
+
+
+class _Stamps(BaseModel):
+    stamps: list[_Stamp]
+
+
+_STAMP_PROMPT = """\
+You read passport pages for a US immigration law practice. List every entry or exit stamp you can read, \
+from any country. Give the date as YYYY-MM-DD and the place or country as printed. Use null for anything \
+you can't read, and never guess a date. If there are no stamps, return an empty list. Respond with JSON."""
+
+
+async def read_stamps(upload: Upload) -> list[dict]:
+    """Stamps from passport pages. Handwriting and faded ink get misread, so callers treat these as leads."""
+    client = make_client()
+    await check_model(client)
+    with PYMUPDF_LOCK:
+        doc = to_model_input(upload)
+    response = await client.chat(
+        model=MODEL,
+        messages=[{"role": "system", "content": _STAMP_PROMPT}, _user_message(upload.filename, doc, None)],
+        format=_Stamps.model_json_schema(),
+        options={"temperature": 0, "num_ctx": context_size(doc), "num_predict": MAX_OUTPUT_TOKENS},
+        keep_alive="15m",
+    )
+    try:
+        stamps = _Stamps.model_validate_json(response.message.content or "").stamps
+    except ValidationError as exc:
+        raise ExtractionError(f"Could not read stamps from {upload.filename}.") from exc
+    return [{"date": s.date, "place": s.place} for s in stamps if s.date]
+
+
+async def translate(text: str, language: str) -> str:
+    """A draft translation for a person who reads the language to check."""
+    client = make_client()
+    await check_model(client)
+    response = await client.chat(
+        model=MODEL,
+        messages=[
+            {"role": "system", "content": f"Translate the user's message into {language} for a client of a US immigration law "
+             "firm. Keep the meaning exact and the tone polite and simple. Keep names, dates, form numbers such as N-400, and "
+             "anything in [square brackets] as they are. Keep the line breaks and bullet points. Reply with only the translation."},
+            {"role": "user", "content": text},
+        ],
+        options={"temperature": 0, "num_ctx": NUM_CTX_TEXT, "num_predict": min(4000, len(text) * 2 + 200)},
+        keep_alive="15m",
+    )
+    if response.done_reason == "length":  # a message cut off partway must not look complete
+        raise ExtractionError("The translation was cut off. Try a shorter message.")
+    return re.sub(r"<think>.*?</think>", "", response.message.content or "", flags=re.S).strip()

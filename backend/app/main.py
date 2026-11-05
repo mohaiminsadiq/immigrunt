@@ -7,6 +7,7 @@ written to disk; the client holds the profile between steps.
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
@@ -15,9 +16,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import extract, quick
+from . import extract, locate, quick, travel
 from .consolidate import consolidate, empty_profile
-from .forms import n400, n400_analysis, n400_validate
+from .forms import n400, n400_analysis, n400_evidence, n400_followup, n400_planner, n400_screening, n400_validate
 from .ingest import UnsupportedFile, Upload
 from .pdf_fill import fill_pdf
 from .schema import DocumentExtraction, Profile
@@ -45,6 +46,34 @@ class ConsolidateRequest(BaseModel):
 class N400Request(BaseModel):
     profile: Profile
     answers: n400.N400Answers
+    crossings: list[travel.Crossing] = []
+
+
+class UploadedDocument(BaseModel):
+    filename: str
+    document_type: str
+
+
+class EvidenceRequest(N400Request):
+    documents: list[UploadedDocument] = []
+    overrides: dict[str, bool] = {}
+
+
+class PlanRequest(N400Request):
+    trip: n400_planner.PlannedTrip | None = None
+
+
+class FollowUpRequest(EvidenceRequest):
+    to_confirm: list[str] = []
+
+
+class TranslateRequest(BaseModel):
+    text: str
+    language: str
+
+
+TRANSLATION_LANGUAGES = ("Spanish", "Chinese (Simplified)", "Chinese (Traditional)", "Vietnamese", "Tagalog", "Arabic",
+                         "French", "Haitian Creole", "Korean", "Russian", "Portuguese", "Hindi", "Urdu", "Bengali")
 
 
 @app.get("/api/status")
@@ -108,9 +137,26 @@ async def extract_quick(file: UploadFile = File(...)):
         result = await run_in_threadpool(quick.quick_extract, upload)
     except Exception:  # unreadable or unsupported files are reported by the model pass
         result = None
+    # An I-94 travel history in a text PDF or text file is picked up without any extra step.
+    try:
+        crossings = await run_in_threadpool(travel.quick_crossings, upload)
+    except Exception:
+        crossings = []
+    extra = {"crossings": crossings} if crossings else {}
     if result is None:
-        return {"document": None, "extraction": None}
-    return {"document": _document_info(upload.filename, result), "extraction": result}
+        return {"document": None, "extraction": None, **extra}
+    return {"document": _document_info(upload.filename, result), "extraction": result, **extra}
+
+
+async def _unless_cancelled(request: Request, coroutine) -> asyncio.Future | None:
+    """Run model work, and stop it if the client goes away. Returns the finished task, or None if cancelled."""
+    task = asyncio.ensure_future(coroutine)
+    while not task.done():
+        await asyncio.wait({task}, timeout=1)
+        if not task.done() and await request.is_disconnected():
+            task.cancel()
+            return None
+    return task
 
 
 @app.post("/api/extract/document")
@@ -118,12 +164,9 @@ async def extract_one(request: Request, file: UploadFile = File(...), applicant_
     """One document through the local model (minutes on a laptop). Cancelled if the client goes away
     (the UI's Stop button), which closes the Ollama request and frees the model for the next document."""
     upload = await _read(file)
-    task = asyncio.ensure_future(extract.extract_all([upload], applicant_hint or None))
-    while not task.done():
-        await asyncio.wait({task}, timeout=1)
-        if not task.done() and await request.is_disconnected():
-            task.cancel()
-            return Response(status_code=499)
+    task = await _unless_cancelled(request, extract.extract_all([upload], applicant_hint or None))
+    if task is None:
+        return Response(status_code=499)
     try:
         result = task.result()[0]
     except extract.ModelUnavailable as exc:
@@ -148,7 +191,92 @@ def validate_n400(req: N400Request):
 @app.post("/api/forms/n-400/analyze")
 def analyze_n400(req: N400Request):
     """What an officer could find by cross-checking the completed form."""
-    return n400_analysis.analyze(req.profile, req.answers)
+    return n400_analysis.analyze(req.profile, req.answers, crossings=req.crossings)
+
+
+@app.get("/api/forms/n-400/screening")
+def screening_questions():
+    """Part 9 screening questions. The answers are for attorney review and are never written to the PDF."""
+    return {"questions": n400_screening.questions()}
+
+
+@app.post("/api/forms/n-400/evidence")
+def evidence_checklist(req: EvidenceRequest):
+    return n400_evidence.checklist(req.profile, req.answers, [d.model_dump() for d in req.documents], overrides=req.overrides)
+
+
+@app.post("/api/forms/n-400/plan")
+def filing_plan(req: PlanRequest):
+    return n400_planner.plan(req.profile, req.answers, req.trip)
+
+
+@app.post("/api/forms/n-400/follow-up")
+def follow_up(req: FollowUpRequest):
+    """A draft for a person to review and send. Nothing is sent from here."""
+    return n400_followup.build_message(
+        req.profile, req.answers, [d.model_dump() for d in req.documents], req.crossings, req.to_confirm,
+        overrides=req.overrides)
+
+
+@app.post("/api/translate")
+async def translate_text(request: Request, req: TranslateRequest):
+    if req.language not in TRANSLATION_LANGUAGES:
+        raise HTTPException(400, f"Unsupported language: {req.language}")
+    if len(req.text) > 8000:
+        raise HTTPException(400, "That message is too long to translate.")
+    task = await _unless_cancelled(request, extract.translate(req.text, req.language))
+    if task is None:
+        return Response(status_code=499)
+    try:
+        return {"text": task.result(), "language": req.language}
+    except extract.ModelUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except extract.ExtractionError as exc:
+        raise HTTPException(502, str(exc)) from exc
+
+
+@app.get("/api/translate/languages")
+def translation_languages():
+    return {"languages": TRANSLATION_LANGUAGES}
+
+
+@app.post("/api/travel/history")
+async def read_travel_history(file: UploadFile = File(...)):
+    """Rows of a CBP I-94 travel history: PDF, text file, or a screenshot or scan through OCR."""
+    upload = await _read(file)
+    try:
+        crossings = await run_in_threadpool(travel.read_crossings, upload)
+    except UnsupportedFile as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"filename": upload.filename, "crossings": crossings}
+
+
+@app.post("/api/travel/stamps")
+async def read_passport_stamps(request: Request, file: UploadFile = File(...)):
+    """Stamps read from passport pages by the local model (minutes on a laptop)."""
+    upload = await _read(file)
+    task = await _unless_cancelled(request, extract.read_stamps(upload))
+    if task is None:
+        return Response(status_code=499)
+    try:
+        stamps = task.result()
+    except extract.ModelUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except (UnsupportedFile, extract.ExtractionError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"filename": upload.filename, "crossings": [
+        travel.Crossing(date=s["date"], type="stamp", location=s["place"], source="passport_stamp")
+        for s in stamps if travel._parse(s["date"])]}
+
+
+@app.post("/api/documents/locate")
+async def locate_value(file: UploadFile = File(...), value: str = Form(...)):
+    """Where a value appears in a source document. `value` is JSON: a string, or a list or object of them."""
+    upload = await _read(file)
+    try:
+        return await run_in_threadpool(locate.locate, upload, json.loads(value))
+    except UnsupportedFile as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/forms/n-400/fill")

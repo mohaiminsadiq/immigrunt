@@ -47,6 +47,8 @@ export interface ReviewState {
   conflicts: Record<string, Conflict>;
   uncertain: Record<string, string[]>; // path -> filenames that flagged it
   issues: Record<string, Issue[]>;
+  onViewSource: (path: string, filename: string) => void;
+  verified: (path: string) => boolean;
 }
 
 const Ctx = createContext<ReviewState>(null as unknown as ReviewState);
@@ -71,7 +73,7 @@ export function Review({ state, sections }: { state: ReviewState; sections: Sect
 // --- field rendering --------------------------------------------------------
 
 function Annotations({ path }: { path: string }) {
-  const { data, provenance, conflicts, uncertain, issues, onChange } = useContext(Ctx);
+  const { data, provenance, conflicts, uncertain, issues, onChange, onViewSource, verified } = useContext(Ctx);
   const sources = provenance[path];
   const conflict = conflicts[path];
   const flaggedBy = uncertain[path];
@@ -86,8 +88,12 @@ function Annotations({ path }: { path: string }) {
   return (
     <>
       {sources?.length > 0 && !conflict && (
-        <div className="source" title={sources.map((s) => s.filename ?? s.filenames?.join(", ")).join("\n")}>
-          from {unique(sources.flatMap((s) => (s.filename ? [s.filename] : s.filenames ?? []))).join(", ")}
+        <div className="source">
+          {verified(path) && <span className="source-checked" title="Checked against the document">✓ </span>}
+          from{" "}
+          {unique(sources.flatMap((s) => (s.filename ? [s.filename] : s.filenames ?? []))).map((fn) => (
+            <button key={fn} type="button" className="source-link" title="See this in the document" onClick={() => onViewSource(path, fn)}>{fn}</button>
+          ))}
         </div>
       )}
       {!conflict && otherReadings.length > 0 && (
@@ -110,6 +116,12 @@ function Annotations({ path }: { path: string }) {
               {label(v.value)} <span className="muted">({v.filenames.join(", ")})</span>
             </button>
           ))}
+          <div className="source">
+            See in:{" "}
+            {unique(conflict.values.flatMap((v) => v.filenames)).map((fn) => (
+              <button key={fn} type="button" className="source-link" onClick={() => onViewSource(path, fn)}>{fn}</button>
+            ))}
+          </div>
         </div>
       )}
       {flaggedBy && <div className="uncertain">Hard to read in {flaggedBy.join(", ")}: please verify.</div>}

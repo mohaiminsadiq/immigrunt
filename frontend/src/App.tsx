@@ -5,8 +5,15 @@ import {
   type Source,
 } from "./api";
 import { AnalysisPanel } from "./Analysis";
-import { Review, setPath, type ReviewState } from "./Editor";
+import { getPath, Review, setPath, type ReviewState } from "./Editor";
+import { EvidencePanel } from "./Evidence";
 import { SECTIONS } from "./fields";
+import { FollowUpPanel } from "./FollowUp";
+import { PlannerPanel } from "./Planner";
+import { ScreeningPanel } from "./Screening";
+import { SourceViewer, type SourceTarget } from "./SourceViewer";
+import { getEvidence, type CaseData, type EvidenceItem, type TravelFile } from "./tools-api";
+import { TravelPanel } from "./Travel";
 
 type Step = "upload" | "review";
 
@@ -28,6 +35,17 @@ interface Job {
 }
 
 const PARALLEL_SCANS = 3;
+
+type View = "form" | "analysis" | "evidence" | "travel" | "planner" | "part9" | "message";
+const TABS: { id: View; label: string }[] = [
+  { id: "form", label: "Form" },
+  { id: "analysis", label: "Filing analysis" },
+  { id: "evidence", label: "Evidence" },
+  { id: "travel", label: "Travel" },
+  { id: "planner", label: "Filing date" },
+  { id: "part9", label: "Part 9" },
+  { id: "message", label: "Client message" },
+];
 const ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.tif,.tiff,.docx,.txt";
 const EMPTY: Extracted = { documents: [], provenance: {}, conflicts: [] };
 
@@ -41,6 +59,7 @@ export default function App() {
   const [extracted, setExtracted] = useState<Extracted>(EMPTY);
   const [resolved, setResolved] = useState<Set<string>>(new Set());
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [travelFiles, setTravelFiles] = useState<TravelFile[]>([]);
   const [demo, setDemo] = useState(false);
 
   useEffect(() => {
@@ -120,6 +139,10 @@ export default function App() {
   async function scan(job: Job) {
     try {
       const res = await quickExtract(job.file);
+      if (res.crossings?.length) {
+        const found: TravelFile = { filename: job.file.name, crossings: res.crossings };
+        setTravelFiles((all) => [...all.filter((f) => f.filename !== found.filename), found]);
+      }
       if (res.extraction && res.document) {
         const label = `${job.file.name} (${res.extraction.document_type.startsWith("drivers") ? "barcode" : "MRZ"})`;
         quickRef.current.push({ filename: label, extraction: res.extraction });
@@ -205,6 +228,7 @@ export default function App() {
     setAnswers(null);
     setExtracted(EMPTY);
     setResolved(new Set());
+    setTravelFiles([]);
     setStep("upload");
   }
 
@@ -253,6 +277,8 @@ export default function App() {
           resolved={resolved}
           setResolved={setResolved}
           jobs={jobs}
+          travelFiles={travelFiles}
+          setTravelFiles={setTravelFiles}
           onAdd={addFiles}
           onStop={stop}
           onRetry={retry}
@@ -388,6 +414,8 @@ function ReviewScreen(props: {
   resolved: Set<string>;
   setResolved: (s: Set<string>) => void;
   jobs: Job[];
+  travelFiles: TravelFile[];
+  setTravelFiles: (update: (f: TravelFile[]) => TravelFile[]) => void;
   onAdd: (files: File[]) => void;
   onStop: () => void;
   onRetry: (id: number) => void;
@@ -399,15 +427,31 @@ function ReviewScreen(props: {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const addInput = useRef<HTMLInputElement>(null);
+  const [view, setView] = useState<View>("form");
+  const [evidence, setEvidence] = useState<EvidenceItem[]>([]);
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const [source, setSource] = useState<SourceTarget | null>(null);
+  const [verifiedValues, setVerifiedValues] = useState<Record<string, string>>({});
 
-  // Debounced server-side validation
+  const crossings = useMemo(() => props.travelFiles.flatMap((f) => f.crossings), [props.travelFiles]);
+  const caseData: CaseData = useMemo(() => ({ profile, answers, crossings }), [profile, answers, crossings]);
+  const documents = useMemo(() => {
+    const read = extracted.documents.flatMap((d) => (d.ok && d.document_type ? [{ filename: d.filename, document_type: d.document_type }] : []));
+    const travel = props.travelFiles.map((f) => ({
+      filename: f.filename, document_type: f.crossings[0]?.type === "stamp" ? "passport_stamps" : "i94_or_travel_history",
+    }));
+    return [...read, ...travel];
+  }, [extracted.documents, props.travelFiles]);
+
+  // Debounced server-side checks
   useEffect(() => {
     const t = setTimeout(() => {
       validateN400(profile, answers).then(setIssues).catch((e) => setError((e as Error).message));
-      analyzeN400(profile, answers).then(setAnalysis).catch((e) => setError((e as Error).message));
+      analyzeN400(profile, answers, crossings).then(setAnalysis).catch((e) => setError((e as Error).message));
+      getEvidence(caseData, documents, overrides).then(setEvidence).catch((e) => setError((e as Error).message));
     }, 350);
     return () => clearTimeout(t);
-  }, [profile, answers]);
+  }, [profile, answers, crossings, caseData, documents, overrides]);
 
   const data = useMemo(() => ({ ...profile, answers }), [profile, answers]);
 
@@ -430,6 +474,8 @@ function ReviewScreen(props: {
       conflicts,
       uncertain,
       issues: byPath,
+      onViewSource: (path: string, filename: string) => openSource(path, filename),
+      verified: (path: string) => isVerified(path),
       onChange: (path: string, value: Json) => {
         if (path.startsWith("answers.")) props.setAnswers(setPath(answers, path.slice(8), value));
         else props.setProfile(setPath(profile, path, value));
@@ -442,7 +488,55 @@ function ReviewScreen(props: {
         if (done.length) props.setResolved(new Set([...resolved, ...done]));
       },
     };
-  }, [data, issues, analysis, extracted, resolved, profile, answers, props]);
+  }, [data, issues, analysis, extracted, resolved, profile, answers, props, verifiedValues]);
+
+  function isVerified(path: string) {
+    return verifiedValues[path] === JSON.stringify(getPath(data, path)); // changing the value needs a new check
+  }
+
+  /** What this document says for the field, which may differ from what's on the form. */
+  function readingOf(path: string, filename: string): Json {
+    const readings = (extracted.provenance[path] ?? []).filter((s) => s.filename === filename || s.filenames?.includes(filename));
+    if (readings.length) return readings.length === 1 ? readings[0].value : readings.map((s) => s.value);
+    const conflict = extracted.conflicts.find((c) => c.path === path)?.values.find((v) => v.filenames.includes(filename));
+    return conflict ? conflict.value : getPath(data, path);
+  }
+
+  function openSource(path: string, filename: string) {
+    setSource({ path, filename, value: readingOf(path, filename) });
+  }
+
+  // The fields a person can check against a document, in form order.
+  const checkable = useMemo(() => Object.keys(extracted.provenance).filter((path) => {
+    const value = getPath(data, path);
+    const hasValue = value !== null && value !== "" && !(Array.isArray(value) && !value.length);
+    return hasValue && extracted.provenance[path].some((s) => s.filename || s.filenames?.length);
+  }), [extracted.provenance, data]);
+  const checkedCount = checkable.filter(isVerified).length;
+
+  function firstFile(path: string) {
+    const first = extracted.provenance[path]?.find((s) => s.filename || s.filenames?.length);
+    return first?.filename ?? first?.filenames?.[0] ?? "";
+  }
+
+  function moveSource(step: number) {
+    if (!source) return;
+    const next = checkable[checkable.indexOf(source.path) + step];
+    if (next) openSource(next, firstFile(next));
+  }
+
+  function startChecking() {
+    const next = checkable.find((p) => !isVerified(p)) ?? checkable[0];
+    if (next) openSource(next, firstFile(next));
+  }
+
+  const files = useMemo(() => new Map(jobs.map((j) => [j.file.name, j.file])), [jobs]);
+
+  function jumpTo(e: React.MouseEvent, path: string) {
+    e.preventDefault();
+    setView(path.startsWith("answers.screening.") ? "part9" : "form");
+    requestAnimationFrame(() => jump(e, path));
+  }
 
   const counts = {
     error: issues.filter((i) => i.severity === "error").length,
@@ -474,13 +568,65 @@ function ReviewScreen(props: {
     }
   }
 
+  const requiredMissing = evidence.filter((i) => i.requirement === "required" && i.status === "missing").length;
+  const travelCount = analysis?.findings.filter((f) => f.category === "Travel history").length ?? 0;
+  const badges: Partial<Record<View, { text: string; tone: string }>> = {
+    ...(critical || risks ? { analysis: { text: String(critical + risks), tone: critical ? "error" : "warning" } } : {}),
+    ...(requiredMissing ? { evidence: { text: String(requiredMissing), tone: "warning" } } : {}),
+    ...(travelCount ? { travel: { text: String(travelCount), tone: "warning" } } : {}),
+    ...(analysis ? { part9: { text: `${analysis.screening.answered}/${analysis.screening.total}`, tone: analysis.screening.flagged ? "error" : "neutral" } } : {}),
+  };
+
   return (
     <main className="review">
       <div className="review-main">
         {error && <div className="banner error" role="alert">{error}</div>}
         <Progress jobs={jobs} onStop={props.onStop} />
-        <Review state={state} sections={SECTIONS} />
-        <AnalysisPanel analysis={analysis} onJump={jump} />
+        <nav className="tabs" aria-label="Review tools">
+          {TABS.map((t) => {
+            const badge = badges[t.id];
+            return (
+              <button key={t.id} type="button" className={view === t.id ? "tab on" : "tab"} aria-current={view === t.id ? "page" : undefined} onClick={() => setView(t.id)}>
+                {t.label}{badge ? <span className={`tab-badge ${badge.tone}`}>{badge.text}</span> : null}
+              </button>
+            );
+          })}
+        </nav>
+        <div hidden={view !== "form"} className="tab-body"><Review state={state} sections={SECTIONS} /></div>
+        <div hidden={view !== "analysis"} className="tab-body"><AnalysisPanel analysis={analysis} onJump={jumpTo} /></div>
+        <div hidden={view !== "evidence"} className="tab-body">
+          <EvidencePanel items={evidence} onAdd={() => addInput.current?.click()}
+            onMark={(id, have) => setOverrides((all) => {
+              const next = { ...all };
+              if (have === null) delete next[id];
+              else next[id] = have;
+              return next;
+            })} />
+        </div>
+        <div hidden={view !== "travel"} className="tab-body">
+          <TravelPanel files={props.travelFiles} setFiles={props.setTravelFiles} travel={analysis?.travel ?? null}
+            findings={analysis?.findings.filter((f) => f.category === "Travel history") ?? []}
+            trips={(profile.trips_outside_us as Json[]) ?? []}
+            setTrips={(trips) => props.setProfile({ ...profile, trips_outside_us: trips })} />
+        </div>
+        <div hidden={view !== "planner"} className="tab-body">
+          {view === "planner" && <PlannerPanel data={caseData}
+            onUseDate={(iso) => props.setAnswers({ ...answers, planned_filing_date: iso })} />}
+        </div>
+        <div hidden={view !== "part9"} className="tab-body">
+          <ScreeningPanel screening={(answers.screening as { [id: string]: Json }) ?? {}}
+            findings={analysis?.findings.filter((f) => f.category === "Part 9 screening") ?? []}
+            onAnswer={(id, value) => {
+              const next = { ...((answers.screening as { [id: string]: Json }) ?? {}) };
+              if (value === null) delete next[id];
+              else next[id] = value;
+              props.setAnswers({ ...answers, screening: next });
+            }} />
+        </div>
+        <div hidden={view !== "message"} className="tab-body">
+          <FollowUpPanel active={view === "message"} data={caseData} documents={documents} overrides={overrides}
+            toConfirm={[...Object.keys(state.conflicts), ...Object.keys(state.uncertain)]} />
+        </div>
       </div>
 
       <aside className="sidebar">
@@ -493,12 +639,17 @@ function ReviewScreen(props: {
           </div>
           {analysis && (
             <a href="#filing-analysis" className={`analysis-link ${critical ? "critical" : risks ? "risk" : "clear"}`}
-              onClick={(e) => { e.preventDefault(); document.getElementById("filing-analysis")?.scrollIntoView({ behavior: "smooth" }); }}>
+              onClick={(e) => { e.preventDefault(); setView("analysis"); }}>
               <strong>Filing analysis:</strong>{" "}
               {critical || risks
                 ? [critical && `${critical} likely denial`, risks && `${risks} to prepare for`].filter(Boolean).join(", ")
                 : "no major issues so far"}
             </a>
+          )}
+          {checkable.length > 0 && (
+            <button type="button" className="check-sources" onClick={startChecking}>
+              <strong>Check against documents:</strong> {checkedCount} of {checkable.length} done
+            </button>
           )}
           <button type="button" className="primary block" onClick={download} disabled={downloading}>
             {downloading ? "Generating…" : "Download filled N-400 (PDF)"}
@@ -512,13 +663,13 @@ function ReviewScreen(props: {
           <ul className="issues">
             {Object.values(state.conflicts).map((c) => (
               <li key={"c" + c.path} className="conflict">
-                <a href={`#f-${c.path}`} onClick={(e) => jump(e, c.path)}>{pretty(c.path)}</a>:{" "}
+                <a href={`#f-${c.path}`} onClick={(e) => jumpTo(e, c.path)}>{pretty(c.path)}</a>:{" "}
                 {c.chosen_from === "your entry" ? "a document says otherwise" : "documents disagree"}
               </li>
             ))}
             {issues.filter((i) => i.severity !== "info").map((i, k) => (
               <li key={k} className={i.severity}>
-                <a href={`#f-${i.path}`} onClick={(e) => jump(e, i.path)}>{pretty(i.path)}</a>: {i.message}
+                <a href={`#f-${i.path}`} onClick={(e) => jumpTo(e, i.path)}>{pretty(i.path)}</a>: {i.message}
               </li>
             ))}
             {issues.filter((i) => i.severity === "info").map((i, k) => (
@@ -540,6 +691,18 @@ function ReviewScreen(props: {
             onChange={(e) => { props.onAdd(Array.from(e.target.files ?? [])); e.target.value = ""; }} />
         </div>
       </aside>
+      {source && (
+        <SourceViewer target={source} label={pretty(source.path)} current={getPath(data, source.path)} files={files}
+          verified={isVerified(source.path)}
+          position={checkable.includes(source.path) ? { index: checkable.indexOf(source.path), total: checkable.length, done: checkedCount } : null}
+          onVerify={(on) => setVerifiedValues((all) => {
+            const next = { ...all };
+            if (on) next[source.path] = JSON.stringify(getPath(data, source.path));
+            else delete next[source.path];
+            return next;
+          })}
+          onMove={moveSource} onClose={() => setSource(null)} />
+      )}
     </main>
   );
 }

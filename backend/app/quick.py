@@ -17,7 +17,6 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 from datetime import date
 
 import numpy as np
@@ -26,7 +25,7 @@ import pymupdf
 import zxingcpp
 
 from .consolidate import empty_profile
-from .ingest import MIN_TEXT_CHARS, Upload, _sniff_type
+from .ingest import MIN_TEXT_CHARS, PYMUPDF_LOCK, Upload, _sniff_type
 from .schema import Address, DocumentExtraction, DocumentType, EyeColor, HairColor, Name, Sex
 
 OCR_MAX_EDGE = 2000  # px; MRZ text stays legible and Tesseract stays around a second
@@ -34,7 +33,6 @@ MRZ_REGION = 0.5  # an MRZ is printed along the bottom of the document, so only 
 OCR_MAX_PAGES = 2
 PDF_SCAN_DPI = 200
 MRZ_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<"
-_PYMUPDF = threading.Lock()  # PyMuPDF is not thread-safe, and the UI scans files in parallel
 
 
 # --- page images --------------------------------------------------------------
@@ -52,7 +50,7 @@ def _pages(upload: Upload) -> tuple[list[np.ndarray], str]:
     kind = _sniff_type(upload)
     if kind in ("docx", "text/plain"):
         return [], ""
-    with _PYMUPDF:
+    with PYMUPDF_LOCK:
         if kind != "application/pdf":
             return [_gray(pymupdf.Pixmap(upload.data))], ""
         doc = pymupdf.open(stream=upload.data, filetype="pdf")

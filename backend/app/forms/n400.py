@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -47,6 +48,8 @@ class N400Answers(BaseModel):
     ssa_consent: bool | None = None
     legal_name_change: Name | None = None
     planned_filing_date: str | None = None  # for analysis only: when the form will be filed (default today)
+    # Part 9 screening, by n400_screening item id. For attorney review only: never written to the PDF.
+    screening: dict[str, Literal["yes", "no", "discuss"]] = {}
 
 
 # --- PDF field helpers -------------------------------------------------------

@@ -9,6 +9,7 @@ documents and plain text are converted to text locally.
 from __future__ import annotations
 
 import io
+import threading
 from dataclasses import dataclass, field
 
 import pymupdf
@@ -18,6 +19,7 @@ MAX_IMAGES_PER_DOCUMENT = 6
 PDF_RENDER_DPI = 150
 MIN_TEXT_CHARS = 200  # a PDF page with less extractable text than this is treated as a scan
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+PYMUPDF_LOCK = threading.Lock()  # PyMuPDF is not thread-safe, and requests are handled in parallel
 
 
 class UnsupportedFile(ValueError):

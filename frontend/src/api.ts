@@ -1,5 +1,7 @@
 // Loosely typed on purpose: the profile shape is owned by the backend schema
 // (backend/app/schema.py) and edited generically via field specs.
+import type { Crossing, TravelResult } from "./tools-api";
+
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 export type Profile = { [k: string]: Json };
 export type Answers = { [k: string]: Json };
@@ -43,6 +45,7 @@ export interface NamedExtraction {
 export interface DocumentExtractResponse {
   document: DocumentResult | null;
   extraction: Extraction | null;
+  crossings?: Crossing[]; // an I-94 travel history, recognized from its text
 }
 
 export interface Merged {
@@ -91,6 +94,8 @@ export interface AnalysisResult {
   };
   findings: Finding[];
   questions: { topic: string; question: string; why: string; authority: Authority }[];
+  screening: { total: number; answered: number; flagged: number };
+  travel: TravelResult | null;
 }
 
 async function check(res: Response): Promise<Response> {
@@ -151,12 +156,12 @@ export async function validateN400(profile: Profile, answers: Answers): Promise<
   return (await res.json()).issues;
 }
 
-export async function analyzeN400(profile: Profile, answers: Answers): Promise<AnalysisResult> {
+export async function analyzeN400(profile: Profile, answers: Answers, crossings: Crossing[] = []): Promise<AnalysisResult> {
   const res = await check(
     await fetch("/api/forms/n-400/analyze", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile, answers }),
+      body: JSON.stringify({ profile, answers, crossings }),
     }),
   );
   return res.json();

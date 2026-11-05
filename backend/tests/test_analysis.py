@@ -297,8 +297,8 @@ def test_long_trip_is_flagged_before_basis_and_resident_date_are_set():
 def test_provisional_flag_names_what_is_missing():
     detail = lambda r: next(f["detail"] for f in r["findings"] if "provisional" in f["title"])
     assert "basis of eligibility and resident date" in detail(_trip_flags(LONG_TRIP))
-    assert "provisional: the resident date" in detail(_trip_flags(LONG_TRIP, GENERAL))
-    assert "provisional: the basis of eligibility" in detail(_trip_flags(LONG_TRIP, lpr="2015-01-01"))
+    assert "until you enter the resident date" in detail(_trip_flags(LONG_TRIP, GENERAL))
+    assert "until you enter the basis of eligibility" in detail(_trip_flags(LONG_TRIP, lpr="2015-01-01"))
 
 
 def test_provisional_flag_gives_way_to_the_exact_result():

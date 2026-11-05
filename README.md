@@ -84,6 +84,21 @@ cd backend && .venv/Scripts/python -m tests.demo_server
 
 Tests: `cd backend && .venv/Scripts/python -m pytest`
 
+## Review tools
+
+Tabs on the review screen, all built on the same case data:
+
+| Tab | What it does | Model? |
+|---|---|---|
+| Filing analysis | Cross-checks the form against USCIS rules, with sources | No |
+| Evidence | Lists what to collect from this case's facts and the N-400 Instructions | No |
+| Travel | Compares Part 8 with a CBP I-94 history. Passport stamps are optional leads | Stamps only |
+| Filing date | Earliest filing date, and what a planned trip would do to it | No |
+| Part 9 | Records the applicant's answers to show what they could mean. **Never written to the PDF** | No |
+| Client message | A draft to edit and send yourself, without identifiers or Part 9 topics | Translation only |
+
+Clicking a source next to a field opens the document with the value highlighted (`backend/app/locate.py`). It searches for the value after extraction, so a value written differently may not be found, and the viewer says so.
+
 ## Adding a form
 
 Add `backend/app/forms/<form>.py` with a `build_fields(profile, answers)` mapping and a validator, then expose it in `main.py`. The `Profile` schema and the extraction step are shared across forms. When mapping a new USCIS PDF, render it with field names overlaid. Its tooltips and field names are often wrong (the N-400 children table uses fields named `P7_EmployerName*`).

@@ -21,6 +21,8 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from ..schema import Address, Profile
+from ..travel import Crossing, compare
+from . import n400_screening
 from .n400 import Eligibility as E, N400Answers
 from .n400_validate import _add_years, _parse
 
@@ -147,7 +149,31 @@ def refiling_date(absence: Absence, years: int, limit: int) -> date:
     return _add_years(absence.last_day_abroad - timedelta(days=limit - 1), years)
 
 
-def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -> dict:
+def absences_from(p: Profile) -> list[Absence]:
+    """The listed trips with usable dates."""
+    out = []
+    for i, t in enumerate(p.trips_outside_us):
+        left, back = _parse(t.date_left_us), _parse(t.date_returned_us)
+        if left and back and back >= left:
+            out.append(Absence(i, left, back))
+    return out
+
+
+def _state_residence_start(p: Profile) -> date | None:
+    """Since when the applicant has lived in their current state, following earlier addresses back."""
+    since = _parse(p.physical_address_since)
+    state = (p.physical_address.state or "").upper() if p.physical_address else ""
+    if not (since and state and _is_us(p.physical_address)):
+        return None
+    start = since
+    earlier = [(ap.address, _parse(ap.date_from), _parse(ap.date_to)) for ap in p.previous_addresses]
+    for addr, s, e in sorted(earlier, key=lambda x: x[2] or date.min, reverse=True):
+        if addr and (addr.state or "").upper() == state and s and e and (start - e).days <= GAP_TOLERANCE:
+            start = min(start, s)
+    return start
+
+
+def analyze(profile: Profile, answers: N400Answers, today: date | None = None, crossings: list[Crossing] | None = None) -> dict:
     p, a = profile, answers
     filing = _parse(a.planned_filing_date) or today or date.today()
     findings: list[dict] = []
@@ -242,7 +268,7 @@ def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -
                 add("risk", "Continuous residence", f"trips_outside_us.{ab.index}",
                     f"Trip {ab.index + 1}: {within} days abroad {effect} (provisional)",
                     f"An absence of more than 180 days is presumed to break continuous residence, and one of a year "
-                    f"or more breaks it. This is provisional: the {missing} still needs to be entered, and the result may "
+                    f"or more breaks it. This is provisional until you enter the {missing}, and the result may "
                     "change after that.", f"Enter the {missing} to get the exact result.", CONTINUOUS)
 
     # --- continuous residence ----------------------------------------------------------
@@ -390,14 +416,11 @@ def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -
             None, EARLY)
 
     # 3-month residence in the state
-    if p.physical_address and since and _is_us(p.physical_address) and basis in REQUIREMENTS:
+    start = _state_residence_start(p) if basis in REQUIREMENTS else None
+    if start:
         state = (p.physical_address.state or "").upper()
-        start = since
-        for _, addr, s, e in sorted(periods[1:], key=lambda x: x[3] or date.min, reverse=True):
-            if addr and (addr.state or "").upper() == state and s and e and (start - e).days <= GAP_TOLERANCE:
-                start = min(start, s)
         ready = _add_months(start, 3)
-        if state and ready > filing:
+        if ready > filing:
             add("critical", "Address history", "physical_address_since",
                 f"Under 3 months in {state} on the filing date",
                 f"Living in {state} since {_mdy(start)} satisfies the 3-month rule on {_mdy(ready)}. A USCIS district can "
@@ -648,6 +671,12 @@ def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -
                 add("info", "Exceptions", "date_of_birth", f"Would qualify for the {label} exception on {_mdy(met_on)}",
                     detail + " Filing early doesn't count: these must be met at filing.", None, _INSTR)
 
+    # --- answers and records from outside the form ------------------------------------------
+    findings.extend(n400_screening.findings(a.screening))
+    travel = compare(p.trips_outside_us, crossings, filing, history_years) if crossings else None
+    if travel:
+        findings.extend(travel["findings"])
+
     order = {"critical": 0, "risk": 1, "verify": 2, "info": 3}
     findings.sort(key=lambda f: order[f["severity"]])
 
@@ -667,41 +696,33 @@ def analyze(profile: Profile, answers: N400Answers, today: date | None = None) -
         },
         "findings": findings,
         "questions": _questions(p, basis),
+        "screening": n400_screening.summary(a.screening),
+        "travel": travel,
     }
 
 
 def _questions(p: Profile, basis: E | None) -> list[dict]:
-    """Facts the form data can't show, but that decide many cases. Part 9 answers aren't filled by this app."""
+    """Facts the form data can't show, but that decide many cases. The Part 9 screening covers arrests, taxes and voting."""
 
-    def q(topic: str, question: str, why: str, authority: tuple[str, str]) -> dict:
-        return {"topic": topic, "question": question, "why": why,
+    def q(topic: str, question: str, why: str, authority: tuple[str, str], client: str | None = None) -> dict:
+        return {"topic": topic, "question": question, "why": why, "client_question": client,
                 "authority": {"label": authority[0], "url": authority[1]}}
 
     questions = [
-        q("Taxes", "Are all federal, state and local returns filed and paid, or on a payment plan?",
-          "Unfiled returns or unpaid tax can bar good moral character. Bring a tax-office letter showing filing and payment arrangements.",
-          CONDITIONAL_BARS),
-        q("Voting", "Has the applicant ever registered to vote or voted in any US election, including through the DMV?",
-          "Since August 2025, USCIS issues a Notice to Appear for false citizenship claims and unlawful voting, and "
-          "generally denies the N-400 while removal is pending. The applicant must prove the registration form didn't "
-          "contain a citizenship claim.", VOTING),
-        q("False claims", "Has the applicant ever said they were a US citizen, on a form (I-9, loan, benefits) or otherwise?",
-          "A knowing false claim is a bar to good moral character and a ground of removal.", VOTING),
-        q("Arrests", "Any arrest, citation, charge or conviction ever, including sealed, expunged or abroad?",
-          "Fingerprint checks surface these. A single crime of moral turpitude, drug offense or two DUIs can bar good "
-          "moral character, and leaving one out can look like false testimony.", CONDITIONAL_BARS),
-        q("Conduct", "Any reckless or repeated traffic infractions, overdue child support, or benefit overpayments?",
+        q("Conduct", "Any reckless or repeated traffic infractions, or benefit overpayments?",
           "Since August 2025 officers weigh the whole picture, including lawful but irresponsible behavior, and credit "
           "rehabilitation such as paying what's owed.", GMC_MEMO),
-        q("Status", "Has the applicant ever been in removal proceedings, or signed Form I-407 giving up residence?",
-          "A removal order ends permanent residence. Abandonment makes the applicant ineligible.", LPR),
+        q("Status", "Has the applicant ever signed Form I-407 giving up residence?",
+          "Abandonment makes the applicant ineligible.", LPR),
         q("How the green card was obtained", "Was every fact true when the green card was granted (marital status, children, prior history)?",
           "The officer reviews the original grant. A green card obtained by mistake or fraud bars naturalization even "
           "when the applicant wasn't at fault, and filing can lead to removal proceedings.", LPR),
         q("Positive evidence", "What shows community ties: volunteering, caregiving, education, steady work, taxes paid?",
-          "Since August 2025 officers must weigh positive attributes, not just the absence of wrongdoing.", GMC_MEMO),
+          "Since August 2025 officers must weigh positive attributes, not just the absence of wrongdoing.", GMC_MEMO,
+          "Do you volunteer, care for family members, or take part in your community? Please tell us about it."),
     ]
     if basis == E.SPOUSE_OF_CITIZEN:
         questions.insert(0, q("Living together", "Has the couple lived together for the full 3 years, with no separation?",
-                              "Only armed-forces service or required work travel excuses living apart. Incarceration doesn't.", UNION))
+                              "Only armed-forces service or required work travel excuses living apart. Incarceration doesn't.", UNION,
+                              "Have you and your spouse lived together for the past 3 years without any separation?"))
     return questions
