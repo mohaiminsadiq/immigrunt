@@ -298,4 +298,5 @@ if FRONTEND_DIST.exists():
 
     @app.get("/{path:path}", include_in_schema=False)
     def spa(path: str):
-        return FileResponse(FRONTEND_DIST / "index.html")
+        # Assets have hashed names, but this page names them, so a stale copy would run an old build.
+        return FileResponse(FRONTEND_DIST / "index.html", headers={"Cache-Control": "no-cache"})

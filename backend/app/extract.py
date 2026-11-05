@@ -30,7 +30,7 @@ import ollama
 from pydantic import BaseModel, ValidationError
 
 from .ingest import PYMUPDF_LOCK, ModelInput, Upload, to_model_input
-from .normalize import fix_swapped_name
+from .normalize import fix_swapped_dates, fix_swapped_name
 from .schema import DocumentExtraction
 
 MODEL = os.environ.get("IMMIGRUNT_MODEL", "qwen3-vl:8b-instruct-q4_K_M")
@@ -206,6 +206,20 @@ async def check_model(client: ollama.AsyncClient) -> None:
         raise
 
 
+def _ocr_text(upload: Upload) -> str:
+    """Tesseract's reading of the pages, or nothing if it isn't available."""
+    from .quick import _pages, tesseract_path
+    from .travel import _ocr
+
+    exe = tesseract_path()
+    if not exe:
+        return ""
+    try:
+        return "\n".join(_ocr(page, exe) for page in _pages(upload)[0])
+    except Exception:  # only ever a cross-check, so it must not fail the document
+        return ""
+
+
 async def extract_document(
     client: ollama.AsyncClient, upload: Upload, applicant_hint: str | None = None
 ) -> DocumentExtraction:
@@ -228,6 +242,11 @@ async def extract_document(
                 result = parse_extraction(content)
                 if fix_swapped_name(result.profile, doc.text):
                     result.observations.append("Family and given name were corrected using the labels in the document.")
+                source_text = doc.text
+                if doc.images:  # scans and photos: read the page ourselves, which takes seconds
+                    source_text += "\n" + await asyncio.to_thread(_ocr_text, upload)
+                for path in fix_swapped_dates(result.profile, source_text):
+                    result.observations.append(f"{path}: day and month corrected to match the date written in the document.")
                 result.observations.extend(doc.notes)
                 return result
             except ValidationError as exc:

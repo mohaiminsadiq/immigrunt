@@ -132,6 +132,17 @@ function Annotations({ path }: { path: string }) {
   );
 }
 
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December"];
+
+/** The date in words, whatever the browser's regional format. A value the date box can't show isn't hidden. */
+function DateNote({ value }: { value: Json }) {
+  if (!value) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value));
+  if (!m) return <div className="issue error">Couldn't read this date: "{String(value)}". Please enter it.</div>;
+  return <div className="date-words">{MONTH_NAMES[Number(m[2]) - 1]} {Number(m[3])}, {m[1]}</div>;
+}
+
 function fieldClass({ conflicts, issues, uncertain }: ReviewState, path: string, wide?: boolean) {
   const sev = issues[path]?.some((i) => i.severity === "error") ? "has-error" : "";
   return ["field", wide ? "wide" : "", conflicts[path] ? "has-conflict" : "", uncertain[path] ? "has-uncertain" : "", sev]
@@ -161,6 +172,7 @@ function Field({ spec, base }: { spec: FieldSpec; base: string }) {
             placeholder={spec.kind === "text" ? spec.hint : undefined}
             onChange={(e) => onChange(path, e.target.value === "" ? null : e.target.value)}
           />
+          {spec.kind === "date" && <DateNote value={value} />}
           <Annotations path={path} />
         </div>
       );

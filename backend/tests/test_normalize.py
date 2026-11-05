@@ -1,8 +1,12 @@
 import pytest
 
 from app.consolidate import consolidate, empty_profile
-from app.normalize import canonical_address, canonical_country, canonical_date, canonical_state, fix_swapped_name
-from app.schema import Address, DocumentExtraction, DocumentType as D, Name, Profile
+from app.normalize import (
+    canonical_address, canonical_country, canonical_date, canonical_state, fix_swapped_dates, fix_swapped_name,
+)
+from app.schema import Address, DocumentExtraction, DocumentType as D, Name, Profile, Trip
+
+from .fixtures import sample_profile
 
 
 def ext(doc_type, machine_read=False, **fields):
@@ -290,4 +294,63 @@ def test_sources_still_line_up_after_removing_a_repeat():
     assert covered == {0, 1}
     assert [e["filename"] for e in per_field["middle_name"]] == ["a", "b"]
     assert all(e["value"] == "Sofia" for e in per_field["middle_name"])
+
+
+@pytest.mark.parametrize("text", [
+    "3 April 1988", "03 April 1988", "3rd April 1988", "April 3, 1988", "April 3rd, 1988", "Apr 3 1988", "APR 03 1988",
+    "03 APR 1988", "03APR1988", "03-APR-1988", "03/APR/1988", "3 de abril de 1988", "03 ABR 1988", "03 AVR/APR 1988",
+    "03 APR/ABR 1988", "1988 April 3", "1988-Apr-03", "03 APR 88", "3 April, 1988", "Apr. 3, 1988", "3 avril 1988",
+])
+def test_month_in_words_can_never_swap(text):
+    assert canonical_date(text) == ("1988-04-03", False)
+
+
+def test_more_word_date_forms_and_things_that_are_not_dates():
+    assert canonical_date("3 Sept 1988")[0] == "1988-09-03"
+    assert canonical_date("Sept 3, 1988")[0] == "1988-09-03"
+    assert canonical_date("12 décembre 2001")[0] == "2001-12-12"
+    assert canonical_date("31 April 1988") == ("31 April 1988", False)  # no such day
+    assert canonical_date("3 Banana 1988") == ("3 Banana 1988", False)
+    assert canonical_date("April 1988") == ("April 1988", False)
+    assert canonical_date("04/03/1988") == ("1988-04-03", True)  # numbers alone stay flagged
+
+
+def _with_dates(**fields):
+    p = empty_profile()
+    for k, v in fields.items():
+        setattr(p, k, v)
+    return p
+
+
+def test_swapped_dates_are_corrected_from_the_document():
+    p = _with_dates(date_of_birth="1988-03-04", date_became_permanent_resident="2019-06-07")
+    assert fix_swapped_dates(p, "Date of birth: 3 April 1988. Resident since 07 JUN 2019.") == ["date_of_birth"]
+    assert p.date_of_birth == "1988-04-03" and p.date_became_permanent_resident == "2019-06-07"
+
+
+def test_swap_written_with_slashes_and_in_nested_fields():
+    p = sample_profile()
+    p.date_of_birth = "03/04/1988"
+    p.spouse.date_of_marriage = "2018-05-10"
+    p.trips_outside_us = [Trip(date_left_us="2024-09-01", date_returned_us=None, countries=None)]
+    p.previous_addresses[0].date_from = "2019-03-06"
+    text = "born 3 April 1988, married October 5, 2018, left 9 January 2024, moved 3 June 2019"
+    changed = fix_swapped_dates(p, text)
+    assert p.date_of_birth == "1988-04-03" and p.spouse.date_of_marriage == "2018-10-05"
+    assert p.trips_outside_us[0].date_left_us == "2024-01-09" and p.previous_addresses[0].date_from == "2019-06-03"
+    assert set(changed) == {"date_of_birth", "spouse.date_of_marriage", "trips_outside_us.0.date_left_us",
+                            "previous_addresses.0.date_from"}
+
+
+def test_dates_are_left_alone_when_the_document_supports_them_or_says_nothing():
+    both = _with_dates(date_of_birth="1988-03-04")
+    assert fix_swapped_dates(both, "3 April 1988 and also 4 March 1988") == [] and both.date_of_birth == "1988-03-04"
+    silent = _with_dates(date_of_birth="1988-03-04")
+    assert fix_swapped_dates(silent, "Date of birth: 04/03/1988") == [] and silent.date_of_birth == "1988-03-04"
+    unrelated = _with_dates(date_of_birth="1988-03-04")
+    assert fix_swapped_dates(unrelated, "Issued 9 May 2020") == [] and unrelated.date_of_birth == "1988-03-04"
+    same = _with_dates(date_of_birth="1988-04-04")
+    assert fix_swapped_dates(same, "4 April 1988") == []
+    not_swappable = _with_dates(date_of_birth="1988-04-13")
+    assert fix_swapped_dates(not_swappable, "13 April 1988") == []
 

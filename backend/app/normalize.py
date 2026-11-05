@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 
 import pycountry
+from pydantic import BaseModel
 
 from .schema import Address, DocumentExtraction, DocumentType as D, Name, Profile, UnitType
 
@@ -24,11 +25,78 @@ _DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d", "%Y%m%d", "%m/%d/%Y", "%m-%d-%Y", "%m/%
                  "%B %d %Y", "%b %d %Y", "%d %B %Y", "%d %b %Y", "%b. %d, %Y", "%d/%m/%Y", "%d-%m-%Y"]
 
 
+_MONTHS = {}
+for _number, _names in enumerate((
+    "january jan enero ene janvier janv januar janeiro",
+    "february feb febrero fevrier fev februar fevereiro",
+    "march mar marzo mars marz marco",
+    "april apr abril abr avril avr",
+    "may mayo mai maio",
+    "june jun junio juin juni junho",
+    "july jul julio juillet juil juli julho",
+    "august aug agosto ago aout",
+    "september sep sept septiembre set septembre setembro",
+    "october oct octubre octobre oktober okt outubro out",
+    "november nov noviembre novembre novembro",
+    "december dec diciembre dic decembre dezember dez dezembro",
+), start=1):
+    _MONTHS.update(dict.fromkeys(_names.split(), _number))
+
+_MONTH_WORD = r"[^\W\d_]{3,}(?:/[^\W\d_]{2,})*"  # "APR/ABR" on trilingual passports
+_SEP = r"[\s\-./,]*"
+_ORD = r"(?:st|nd|rd|th|º|°)?"
+_DE = r"(?:(?:de|del)\s+)?"
+_DMY = re.compile(rf"(?<![\d/.-])(\d{{1,2}}){_ORD}{_SEP}{_DE}({_MONTH_WORD})\.?{_SEP}{_DE}(\d{{4}}|\d{{2}})(?!\d)", re.I)
+_MDY = re.compile(rf"(?<![^\W\d_])({_MONTH_WORD})\.?{_SEP}(\d{{1,2}}){_ORD}[\s\-./,]+(\d{{4}})(?!\d)", re.I)
+_YMD = re.compile(rf"(?<!\d)(\d{{4}})[\s\-./,]+({_MONTH_WORD})\.?{_SEP}(\d{{1,2}})(?!\d)", re.I)
+
+
+def _month_number(word: str) -> int | None:
+    for part in word.split("/"):
+        plain = unicodedata.normalize("NFKD", part.casefold())
+        number = _MONTHS.get("".join(c for c in plain if not unicodedata.combining(c)))
+        if number:
+            return number
+    return None
+
+
+def _build_date(year: str, month_word: str, day: str) -> date | None:
+    month = _month_number(month_word)
+    number = int(year)
+    if len(year) == 2:  # a two-digit year more than ten years ahead must be last century
+        number += 2000 if number <= date.today().year % 100 + 10 else 1900
+    try:
+        return date(number, month, int(day)) if month else None
+    except ValueError:
+        return None
+
+
+def _word_date(text: str) -> date | None:
+    """A whole string that is one date with the month in words."""
+    if m := _DMY.fullmatch(text):
+        return _build_date(m[3], m[2], m[1])
+    if m := _MDY.fullmatch(text):
+        return _build_date(m[3], m[1], m[2])
+    if m := _YMD.fullmatch(text):
+        return _build_date(m[1], m[2], m[3])
+    return None
+
+
+def dates_spelled_out(text: str) -> set[date]:
+    """Every date in a document that names its month, so day and month can't be confused."""
+    found = {_build_date(m[3], m[2], m[1]) for m in _DMY.finditer(text)}
+    found |= {_build_date(m[3], m[1], m[2]) for m in _MDY.finditer(text)}
+    found |= {_build_date(m[1], m[2], m[3]) for m in _YMD.finditer(text)}
+    return found - {None}
+
+
 def canonical_date(value: str | None) -> tuple[str | None, bool]:
     """(ISO date, whether day and month could be the other way round). Unparseable text is returned as is."""
     text = (value or "").strip()
     if not text:
         return None, False
+    if spelled := _word_date(text.rstrip(".,")):
+        return spelled.isoformat(), False
     for fmt in _DATE_FORMATS:
         try:
             d = datetime.strptime(text, fmt).date()
@@ -423,6 +491,48 @@ def reconcile_names(readings: list[Reading], hint: str | None = None) -> tuple[N
 
 
 # --- swaps the document's own text can settle ---------------------------------------------
+
+_DATE_FIELDS = re.compile(r"(^|_)(date|since|expiration)(_|$)")
+
+
+def fix_swapped_dates(profile: Profile, text: str) -> list[str]:
+    """Correct dates the model turned around, using what the document itself spells out.
+
+    "3 April 1988" read as 1988-03-04 is changed only if the document names the swapped date and doesn't
+    name the model's, so two real dates like 3 April and 4 March are both safe. Returns the paths changed.
+    """
+    spelled = dates_spelled_out(text)
+    changed: list[str] = []
+
+    def walk(model: BaseModel, prefix: str):
+        for field_name in type(model).model_fields:
+            value = getattr(model, field_name)
+            path = f"{prefix}{field_name}"
+            if isinstance(value, BaseModel):
+                walk(value, f"{path}.")
+            elif isinstance(value, list):
+                for i, item in enumerate(value):
+                    if isinstance(item, BaseModel):
+                        walk(item, f"{path}.{i}.")
+            elif isinstance(value, str) and _DATE_FIELDS.search(field_name):
+                fixed = _unswapped(value, spelled)
+                if fixed:
+                    setattr(model, field_name, fixed)
+                    changed.append(path)
+
+    if spelled:
+        walk(profile, "")
+    return changed
+
+
+def _unswapped(value: str, spelled: set[date]) -> str | None:
+    iso, _ = canonical_date(value)
+    try:
+        read = date.fromisoformat(iso or "")
+        swapped = date(read.year, read.day, read.month)
+    except ValueError:
+        return None
+    return swapped.isoformat() if read not in spelled and swapped in spelled and read != swapped else None
 
 _FAMILY_LABEL = r"(?:last\s*name|family\s*name|surname|apellidos?)"
 _GIVEN_LABEL = r"(?:first\s*name|given\s*names?|nombres?)"

@@ -304,3 +304,5 @@ input:focus, select:focus, button:focus-visible, .dropzone:focus-visible {
   .screen-row { grid-template-columns: 1fr; gap: 0.3rem; }
   .screen-flag { margin-left: 0; }
 }
+
+.date-words { font-size: 0.78rem; color: var(--muted); }

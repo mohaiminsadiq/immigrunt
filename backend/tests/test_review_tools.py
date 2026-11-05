@@ -503,3 +503,61 @@ def test_cut_off_translation_is_an_error_and_thinking_is_removed(monkeypatch):
     body = {"text": "Hello", "language": "Spanish"}
     assert client.post("/api/translate", json=body).status_code == 502
     assert client.post("/api/translate", json=body).json()["text"] == "Hola"
+
+
+def _fake_model(monkeypatch, content):
+    import json as _json
+    from types import SimpleNamespace
+
+    from app import extract
+
+    class Client:
+        async def chat(self, **kwargs):
+            return SimpleNamespace(message=SimpleNamespace(content=_json.dumps(content)), done_reason="stop")
+
+    return extract, Client()
+
+
+MODEL_ANSWER = {"document_type": "other", "summary": "x", "uncertain_fields": [], "observations": [],
+                "profile": {"name": {}, "date_of_birth": "1985-04-03"}}
+
+
+def test_a_model_swap_is_corrected_from_a_text_document(monkeypatch):
+    import asyncio
+    extract, client = _fake_model(monkeypatch, MODEL_ANSWER)
+    r = asyncio.run(extract.extract_document(client, Upload("a.txt", "text/plain", b"Date of birth: 04 MAR 1985")))
+    assert r.profile.date_of_birth == "1985-03-04"
+    assert any("day and month corrected" in o for o in r.observations)
+
+
+def test_a_model_swap_is_corrected_from_a_photo_through_ocr(monkeypatch):
+    import asyncio
+
+    from app.quick import tesseract_path
+    if not tesseract_path():
+        pytest.skip("Tesseract is not installed")
+    doc = pymupdf.open()
+    page = doc.new_page(width=620, height=300)
+    page.insert_text((30, 90), "Date of Birth: 04 MAR 1985", fontsize=16)
+    png = page.get_pixmap(dpi=150).tobytes("png")
+    extract, client = _fake_model(monkeypatch, MODEL_ANSWER)
+    r = asyncio.run(extract.extract_document(client, Upload("card.png", "image/png", png)))
+    assert r.profile.date_of_birth == "1985-03-04"
+
+
+def test_a_correct_model_date_is_kept_and_a_missing_ocr_cannot_break_extraction(monkeypatch):
+    import asyncio
+    extract, client = _fake_model(monkeypatch, MODEL_ANSWER)
+    keep = asyncio.run(extract.extract_document(client, Upload("a.txt", "text/plain", b"Born 3 April 1985")))
+    assert keep.profile.date_of_birth == "1985-04-03" and not keep.observations
+    monkeypatch.setattr("app.quick.tesseract_path", lambda: None)
+    doc = pymupdf.open()
+    png = doc.new_page(width=200, height=100).get_pixmap().tobytes("png")
+    r = asyncio.run(extract.extract_document(client, Upload("blank.png", "image/png", png)))
+    assert r.profile.date_of_birth == "1985-04-03"
+
+
+def test_the_page_is_never_served_stale():
+    if not main.FRONTEND_DIST.exists():
+        pytest.skip("frontend is not built")
+    assert TestClient(main.app).get("/").headers["cache-control"] == "no-cache"
