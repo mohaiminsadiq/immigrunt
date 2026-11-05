@@ -298,6 +298,27 @@ def same_person(a: Name, b: Name) -> bool:
     return len(_map_words(small, [_Word(w, _key(w)) for w in large])) == len(small)
 
 
+def _without_repeats(words: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """One document's middle words, with the same word said twice reduced to once.
+
+    Models write "Elena Sofia" / "Sofia" or "Elena S." / "Sofia" for one middle name. Only words after the
+    first personal name count, so "John J." and "Maria Maria" stay as they are, and so do surnames like
+    "Garcia Garcia". An initial only merges across fields: "S. Sofia" in one field may be two names.
+    """
+    kept: list[tuple[str, str]] = []
+    for role, word in words:
+        key = _key(word)
+        twin = next((i for i, (r, w) in enumerate(kept) if _key(w) == key or (
+            r != role and (len(key) == 1 or len(_key(w)) == 1) and _matches(key, _key(w)))), None)
+        if twin is None:
+            kept.append((role, word))
+        else:  # keep the fuller spelling, and the middle reading if there is one
+            other_role, other = kept[twin]
+            longest = word if len(key) > len(_key(other)) else other
+            kept[twin] = ("middle" if "middle" in (role, other_role) else role, longest)
+    return kept
+
+
 @dataclass
 class Reading:
     filename: str
@@ -313,8 +334,9 @@ class Reading:
 
     def fields(self) -> list[tuple[str, str]]:
         n = self.name
-        return [(role, w) for role, part in (("family", n.family_name), ("given", n.given_name),
-                                             ("middle", n.middle_name)) for w in _words(part)]
+        family = [("family", w) for w in _words(n.family_name)]
+        personal = [("given", w) for w in _words(n.given_name)] + [("middle", w) for w in _words(n.middle_name)]
+        return family + personal[:1] + _without_repeats(personal[1:])
 
 
 def reconcile_names(readings: list[Reading], hint: str | None = None) -> tuple[Name | None, set[int], dict[str, list[dict]]]:

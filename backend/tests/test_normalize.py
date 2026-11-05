@@ -247,3 +247,47 @@ def test_a_correct_name_is_left_alone(text):
 
 def test_name_model_round_trip():
     assert Name(family_name="A", given_name="B", middle_name=None).family_name == "A"
+
+
+def _reconciled(*names):
+    from app.normalize import Reading, reconcile_names
+    from app.schema import DocumentType, Name
+
+    readings = [Reading(f"d{i}", DocumentType.OTHER, False, Name(family_name=f, given_name=g, middle_name=m))
+                for i, (f, g, m) in enumerate(names)]
+    name = reconcile_names(readings)[0]
+    return name.family_name, name.given_name, name.middle_name
+
+
+def test_one_middle_name_written_twice_in_a_document_is_not_doubled():
+    for names in (
+        [("Rivera", "Elena Sofia", "Sofia")],
+        [("Rivera", "Elena", "Sofia Sofia")],
+        [("Rivera", "Elena S.", "Sofia")],
+        [("Rivera", "Elena", "S."), ("Rivera", "Elena S.", None), ("Rivera", "Elena Sofia", "Sofia")],
+        [("Rivera", "Elena S.", "Sofia"), ("Rivera", "Elena", "Sofia")],
+    ):
+        assert _reconciled(*names) == ("Rivera", "Elena", "Sofia"), names
+
+
+def test_real_repeated_names_and_initials_survive():
+    assert _reconciled(("Garcia Garcia", "Ana", None)) == ("Garcia Garcia", "Ana", None)
+    assert _reconciled(("Smith", "John", "J.")) == ("Smith", "John", "J.")
+    assert _reconciled(("Smith", "John J.", None)) == ("Smith", "John", "J.")
+    assert _reconciled(("Thomas", "Thomas", None)) == ("Thomas", "Thomas", None)
+    assert _reconciled(("Lopez", "Maria Maria", None)) == ("Lopez", "Maria Maria", None)
+    assert _reconciled(("Nguyen", "An", "Thi Hoa")) == ("Nguyen", "An", "Thi Hoa")
+    assert _reconciled(("Rivera", "Elena", "S. Sofia")) == ("Rivera", "Elena", "S. Sofia")  # may be two middle names
+
+
+def test_sources_still_line_up_after_removing_a_repeat():
+    from app.normalize import Reading, reconcile_names
+    from app.schema import DocumentType, Name
+
+    readings = [Reading("a", DocumentType.OTHER, False, Name(family_name="Rivera", given_name="Elena S.", middle_name="Sofia")),
+                Reading("b", DocumentType.OTHER, False, Name(family_name="Rivera", given_name="Elena", middle_name="Sofia"))]
+    _, covered, per_field = reconcile_names(readings)
+    assert covered == {0, 1}
+    assert [e["filename"] for e in per_field["middle_name"]] == ["a", "b"]
+    assert all(e["value"] == "Sofia" for e in per_field["middle_name"])
+
