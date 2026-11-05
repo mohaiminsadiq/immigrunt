@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from . import extract, locate, quick, travel
 from .consolidate import consolidate, empty_profile
+from .document_fields import document_fields
 from .forms import n400, n400_analysis, n400_evidence, n400_followup, n400_planner, n400_screening, n400_validate
 from .ingest import UnsupportedFile, Upload
 from .pdf_fill import fill_pdf
@@ -109,6 +110,7 @@ def _document_info(filename: str, result: DocumentExtraction | Exception) -> dic
         "document_type": result.document_type.value,
         "summary": result.summary,
         "observations": result.observations,
+        "fields": document_fields(result),
         "uncertain_fields": result.uncertain_fields,
     }
 

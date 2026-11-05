@@ -306,3 +306,9 @@ input:focus, select:focus, button:focus-visible, .dropzone:focus-visible {
 }
 
 .date-words { font-size: 0.78rem; color: var(--muted); }
+
+/* what each document said, in the Documents column */
+.doc-fields { margin: 0.35rem 0 0; display: grid; gap: 0.1rem; font-size: 0.78rem; }
+.doc-fields > div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 0.5rem; padding: 0.12rem 0; border-top: 1px solid var(--border); }
+.doc-fields dt { color: var(--muted); }
+.doc-fields dd { margin: 0; overflow-wrap: anywhere; }

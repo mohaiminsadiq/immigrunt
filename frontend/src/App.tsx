@@ -767,6 +767,15 @@ function JobItem({ job, onRetry }: { job: Job; onRetry: () => void }) {
       {results.map((d, i) => (
         <div key={i}>
           <div className="muted small">{d.document_type?.replace(/_/g, " ")}: {d.summary}</div>
+          {d.fields?.length
+            ? (
+              <dl className="doc-fields">
+                {d.fields.map((f) => (
+                  <div key={f.label}><dt>{f.label}</dt><dd>{f.value}</dd></div>
+                ))}
+              </dl>
+            )
+            : <div className="muted small">No client details found.</div>}
           {d.observations?.map((o, k) => <div key={k} className="obs">• {o}</div>)}
         </div>
       ))}

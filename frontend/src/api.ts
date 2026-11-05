@@ -14,6 +14,7 @@ export interface DocumentResult {
   summary?: string;
   observations?: string[];
   uncertain_fields?: string[];
+  fields?: { label: string; value: string }[]; // what this document said, before merging
 }
 
 export interface Conflict {
